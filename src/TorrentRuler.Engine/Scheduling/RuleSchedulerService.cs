@@ -16,9 +16,14 @@ namespace TorrentRuler.Engine.Scheduling;
 public class RuleSchedulerService(IServiceScopeFactory scopeFactory, RuleRunGate runGate, ILogger<RuleSchedulerService> logger) : BackgroundService
 {
     private static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan StartupDelay = TimeSpan.FromSeconds(45);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        // Let the web host finish booting and serve its first requests before overdue
+        // rules (every enabled rule after a restart) start hitting sources and SQLite.
+        await Task.Delay(StartupDelay, stoppingToken);
+
         using var timer = new PeriodicTimer(PollInterval);
         do
         {

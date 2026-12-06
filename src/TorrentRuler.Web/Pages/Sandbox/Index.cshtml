@@ -19,6 +19,10 @@
             <div class="qf-card-body">
                 <h2 class="h6">Tables</h2>
                 <p class="small text-secondary mb-2">Click a table to query it, a column to insert it.</p>
+                @if (Model.TablesDeferred)
+                {
+                    <p class="small text-secondary">Tables load when you run a query, so this page opens without contacting your sources.</p>
+                }
                 @foreach (var t in Model.Tables)
                 {
                     <details class="qf-table-tree mb-1">
