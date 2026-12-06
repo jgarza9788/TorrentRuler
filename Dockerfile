@@ -41,7 +41,7 @@ RUN { \
         echo "TORRENTRULER_GIT_BRANCH=$(git branch --show-current 2>/dev/null || echo unknown)"; \
     } > /build-info.env
 
-FROM mcr.microsoft.com/dotnet/aspnet:9.0-alpine AS runtime
+FROM mcr.microsoft.com/dotnet/aspnet:11.0-alpine AS runtime
 WORKDIR /app
 
 # The auto-derived /build-info.env (above) is the default; these ARGs remain as a manual
