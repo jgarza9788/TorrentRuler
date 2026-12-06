@@ -157,6 +157,9 @@ public class RuleRunner(
     public async Task<SnapshotDatabase> BuildSandboxSnapshotAsync(CancellationToken ct = default) =>
         (await BuildSnapshotAsync(ct)).Snapshot;
 
+    /// <summary>A real run won't act on cached data from a failed refresh once it is older than this.</summary>
+    private static readonly TimeSpan MaxStaleAge = TimeSpan.FromHours(24);
+
     private async Task<(List<Instance> Instances, FieldResolutionContext Resolution, SnapshotDatabase Snapshot, int TorrentCount)> BuildSnapshotAsync(CancellationToken ct, bool failOnMissingSource = false)
     {
         var instances = await db.Instances.Where(i => i.Enabled).ToListAsync(ct);
@@ -169,7 +172,7 @@ public class RuleRunner(
         if (failOnMissingSource)
         {
             var missing = refresh.Results
-                .Where(r => !r.Success && !sourceCache.TryGetAny(r.InstanceId, out _))
+                .Where(r => !r.Success && !sourceCache.TryGetAny(r.InstanceId, MaxStaleAge, out _))
                 .Select(r => $"{r.InstanceName} ({r.Error ?? "unknown error"})")
                 .ToList();
             if (missing.Count > 0)
