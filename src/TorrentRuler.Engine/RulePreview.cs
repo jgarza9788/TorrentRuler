@@ -8,7 +8,7 @@ namespace TorrentRuler.Engine;
 public sealed record RuleDraft(
     string ConditionTreeJson,
     bool UseAdvancedSql,
-    string? AdvancedSqlWhere,
+    string? AdvancedSql,
     string ActionsJson,
     IReadOnlyList<int> TargetInstanceIds);
 
@@ -17,15 +17,20 @@ public sealed record PreviewActionLine(string Description, int WouldChange, int 
 
 /// <summary>
 /// Result of <see cref="IRuleRunner.DryRunAsync"/>: what the rule would match and do right
-/// now, with nothing actually applied.
+/// now, with nothing actually applied. <see cref="Query"/> is set for advanced-SQL drafts: the
+/// query's own columns and first rows, so extra columns the author selected show up in the preview.
 /// </summary>
 public sealed record RulePreview(
     bool Ok,
     int MatchedCount,
     int TorrentsInSnapshot,
     IReadOnlyList<PreviewActionLine> Actions,
-    IReadOnlyList<string> SampleMatchedHashes,
-    string? Error)
+    /// <summary>The first <see cref="SampleSize"/> matched torrents, described from the snapshot.</summary>
+    IReadOnlyList<PreviewTorrent> SampleMatches,
+    string? Error,
+    TorrentRuler.Engine.Conditions.AdvancedSql.AdvancedSqlPreview? Query = null)
 {
+    public const int SampleSize = 50;
+
     public static RulePreview Failure(string error) => new(false, 0, 0, [], [], error);
 }

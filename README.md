@@ -16,7 +16,7 @@ cd torrentruler
 docker compose up -d
 ```
 
-Open `http://<host>:8080`. The first visit takes you through a setup wizard to create
+Open `http://<host>:8087` (compose maps host 8087 to container 8080). The first visit takes you through a setup wizard to create
 the admin account. From there:
 
 1. **Instances** — add your qBittorrent instance (required) and, optionally, Plex,
@@ -74,9 +74,9 @@ type you pick, so it tells you which fields that particular source actually uses
 |---|---|---|---|
 | `Qbittorrent` | The torrents rules act on. At least one is required. | username + password | WebUI login, session cookie (omitted entirely if you leave the username blank, for a WebUI with auth bypassed) |
 | `Plex` | Library items — what your library knows about a file | API key = your Plex token | `X-Plex-Token` header |
-| `Jellyfin` | Library items | API key | `Authorization: MediaBrowser Token="…"` |
+| `Jellyfin` | Library items, plus watch history from each user's play data (needs an admin API key to list users) | API key | `Authorization: MediaBrowser Token="…"` |
 | `Tautulli` | Playback events — who watched what, when | API key | `?apikey=` query parameter |
-| `Jellystat` | Playback events | API key | `X-Api-Key` header |
+| `Jellystat` | Playback events | API key | `x-api-token` header |
 | `Jellyglance` | Playback events | API key | `X-Api-Key` header |
 
 Credentials are encrypted at rest with ASP.NET Core Data Protection (the key ring lives
@@ -114,6 +114,7 @@ starting point. If yours is shaped differently, override it per-instance in
   "fieldMap": {                                        // logical name -> the JSON property in your deployment
     "title":     "itemName",
     "filePath":  "filePath",
+    "externalKey": "EpisodeId|NowPlayingItemId",       // '|' = fallbacks, first non-empty wins
     "user":      "userName",
     "watchedAt": "startTime",
     "percent":   "percentComplete"
@@ -122,7 +123,16 @@ starting point. If yours is shaped differently, override it per-instance in
 ```
 
 Only the keys you list are overridden; the rest keep their defaults. `filePath` is the
-one that matters most — it is what correlates a playback event back to a torrent.
+one that matters most — it is what correlates a playback event back to a torrent. When a
+history row has no path, `externalKey` is the fallback: the row borrows the path of the
+library item (Jellyfin, Plex) with the same id. Jellystat history carries no paths at all,
+so it fetches every history page and looks each distinct item up once via
+`POST /api/getItemDetails` (cached for 1h, since `times_played` keeps growing). That one
+lookup also supplies the item's `media_type` (its `Type`, e.g. `Movie` / `Episode`), its
+`genres` (the `Genres` list as a comma-separated string) and `times_played`. The property
+names are `itemPath`, `itemType`, `itemGenres` and `itemTimesPlayed` in `fieldMap`
+(defaults `Path`, `Type`, `Genres`, `times_played`). Jellyfin library items carry `genres`
+too, and Tautulli history fills `media_type` from its own `media_type` column.
 
 ### Storage paths
 
@@ -340,12 +350,14 @@ Prefix each with `qbittorrent.<instance>.` or `qbittorrent.*.`.
 
 #### `plex`, `jellyfin`, `tautulli`, `jellystat`, `jellyglance`
 
-These five share one vocabulary, because they all describe the same two kinds of row: a
-**library item** (your media server knows about this file) and a **playback event**
-(somebody watched it). Which of them a given source actually reports is up to that
-source — today Plex and Jellyfin report library items, and Tautulli, Jellystat
-and Jellyglance report playback events. A field a source never reports
-simply reads NULL rather than being an error.
+These five describe two kinds of row: a **library item** (your media server knows about
+this file) and a **playback event** (somebody watched it). Each source only offers the
+fields it can actually populate — Plex reports library items (the `media` fields),
+Tautulli, Jellystat and Jellyglance report playback events (the `history` fields), and
+Jellyfin reports both: its library, and one playback row per user per item they played or
+started (from Jellyfin's per-user play data: last played, percent watched, play count).
+Using a field a source doesn't offer, e.g. `plex.*.play_count`, is a compile error rather
+than silently reading NULL.
 
 Per-row fields — usable at the top level (auto-correlated) or inside a related-source
 check:
@@ -354,13 +366,28 @@ check:
 |---|---|---|---|---|
 | `kind` | Text | all rows | Which kind of row this is: 'media' (a library item) or 'history' (a playback event). | `history` |
 | `title` | Text | all rows | Item title, as reported by the source. | `Foo (2020)` |
-| `file_path` | Text | all rows | File path the source reported for this row. | `/media/movies/Foo.mkv` |
-| `media_type` | Text | library item | movie, episode, etc. as reported by the source. | `movie` |
-| `external_key` | Text | library item | The source's own id for the library item. | `12345` |
+| `file_path` | Text | all rows | File path the source reported for this row (for a watch event with none, the path of the library item with the same external_key). | `/media/movies/Foo.mkv` |
+| `external_key` | Text | all rows | The media server's id for the item. A watch event and its library item share it (Jellystat <-> Jellyfin item id, Tautulli <-> Plex rating key). | `12345` |
+| `media_type` | Text | all rows | movie, episode, etc. as reported by the source (Movie / Episode from Jellyfin and Jellystat). | `Movie` |
+| `genres` | Text | all rows | The item's genres, comma-separated; use Contains to match one genre. | `Drama,Sci-Fi` |
+| `community_rating` | Real | all rows | The item's community (audience) rating, as the source reports it (Jellyfin: 0-10). | `7.4` |
+| `critic_rating` | Real | all rows | The item's critic rating, as the source reports it (Jellyfin: 0-100). | `85` |
+| `official_rating` | Text | all rows | The content rating, as the source reports it (Jellyfin and Plex). | `PG-13` |
+| `production_year` | Integer | all rows | The year the item was produced or released. | `2020` |
+| `overview` | Text | all rows | The item's synopsis; use Contains to search it. | `A hacker learns the truth about his reality.` |
+| `sort_name` | Text | all rows | The title the source sorts by (no leading 'The'). | `Matrix, The` |
+| `original_title` | Text | all rows | The title in its original language. | `The Matrix` |
+| `series_name` | Text | all rows | For an episode, the name of its series. | `Breaking Bad` |
+| `season_number` | Integer | all rows | For an episode, its season number. | `2` |
+| `episode_number` | Integer | all rows | For an episode, its number within the season. | `5` |
+| `runtime_minutes` | Real | all rows | How long the item runs, in minutes. | `136.0` |
+| `premiere_date` | DateTime | all rows | When the item first aired or was released. | `1999-03-31T00:00:00+00:00` |
+| `studios` | Text | all rows | The item's studios, comma-separated; use Contains to match one. | `Warner Bros.` |
 | `added_at` | DateTime | library item | When the media library added this item. | `2026-01-01T00:00:00+00:00` |
 | `days_since_added` | Real | library item | Days since the media library added this item. | `42.5` |
 | `user_name` | Text | playback event | Viewer's username. | `alice` |
 | `percent_complete` | Real | playback event | Percent of the item watched, 0..100. | `95.0` |
+| `times_played` | Integer | playback event | How many times the item has been played, as the source counts it (Jellystat's `times_played` across users; Jellyfin's `PlayCount` for that user). | `12` |
 | `watched_at` | DateTime | playback event | When this watch event occurred. | `2026-01-01T00:00:00+00:00` |
 | `days_since_watched` | Real | playback event | Days since this watch event. | `10.2` |
 
@@ -407,18 +434,40 @@ Callable from advanced SQL, and what the computed fields above use internally:
 ### Advanced SQL
 
 Switch a rule to advanced mode when the visual builder can't say what you mean — deeper
-nesting, a multi-condition EXISTS body, arithmetic across fields. You write a boolean
-WHERE-clause expression; torrentruler wraps it in
-`SELECT … FROM qbittorrent t WHERE <yours>` and the torrent row is aliased `t`.
-
-Field keys work verbatim, and are rewritten into the same SQL the visual builder
-compiles to:
+nesting, a multi-condition EXISTS body, arithmetic across fields, CTEs. You write a
+complete `SELECT` (or `WITH … SELECT`) that **must return `instance_id` and
+`torrent_hash`**: one row per torrent the rule acts on. Extra columns are allowed — the
+engine ignores them, and they show up in Validate and dry-run output. torrentruler wraps
+your query as `SELECT DISTINCT instance_id, torrent_hash FROM (<yours>)`, so duplicates
+don't matter. A new rule starts from:
 
 ```sql
-qbittorrent.*.active_days >= 14
+SELECT DISTINCT t.instance_id AS instance_id, t.hash AS torrent_hash
+FROM qbittorrent t
+WHERE 1 = 1
+```
+
+Switching a basic-builder rule to SQL fills the box with the query the builder compiles
+to. **Validate** runs the query against the current snapshot and shows how many torrents
+match, warns about returned pairs that name no torrent, and lists the first 20 rows.
+**Test in SQL sandbox** opens the query in the sandbox, and the sandbox's **Use as rule**
+starts a new rule from whatever is in its box.
+
+Field keys work verbatim, and are rewritten into the same SQL the visual builder
+compiles to. They refer to the torrent as alias **`t`**, so a query using them needs
+`FROM qbittorrent t`:
+
+```sql
+SELECT t.instance_id, t.hash AS torrent_hash
+FROM qbittorrent t
+WHERE qbittorrent.*.active_days >= 14
   AND storage.downloads.used_percent < 90
   AND tautulli.*.play_count = 0
 ```
+
+Rules written before advanced SQL became a full query (a bare WHERE expression) were
+converted on upgrade, and rule files exported by older versions (`AdvancedSqlWhere`) are
+converted the same way on import.
 
 Specifics worth knowing:
 
@@ -457,10 +506,11 @@ Specifics worth knowing:
   value is matched under a 1-second timeout, so a catastrophic-backtracking pattern
   fails the run rather than hanging it.
 
-It runs on a `PRAGMA query_only` connection, single-statement only, with a keyword
-denylist, a row cap and a timeout — and it is validated with `EXPLAIN QUERY PLAN`
-before you can save it, so a broken query is caught at save time rather than at the
-next scheduled run.
+It runs on a `PRAGMA query_only` connection, single-statement `SELECT`/`WITH` only, with a
+keyword denylist (keywords inside string literals and comments don't count, so
+`t.name LIKE '%update%'` is fine), a row cap and a timeout — and it is validated with a
+column check and `EXPLAIN QUERY PLAN` before you can save it, so a broken query is
+caught at save time rather than at the next scheduled run.
 
 ### Actions
 
@@ -582,7 +632,7 @@ The schema is addressed by source, which is what makes a field key resolve direc
 | Table | Rows | Notable columns |
 |---|---|---|
 | `qbittorrent` | one per torrent | `instance_id`, `instance`, `hash`, `path_key`, + every torrent field |
-| `plex`, `jellyfin`, `tautulli`, `jellystat`, `jellyglance` | one per library item or playback event | `instance`, `kind` (`media` / `history`), `title`, `file_path`, `path_key`, `added_at`, `user_name`, `watched_at`, `percent_complete` |
+| `plex`, `jellyfin`, `tautulli`, `jellystat`, `jellyglance` | one per library item or playback event | `instance`, `kind` (`media` / `history`), `title`, `media_type`, `genres`, `community_rating`, `critic_rating`, `official_rating`, `production_year`, `overview`, `sort_name`, `original_title`, `series_name`, `season_number`, `episode_number`, `runtime_minutes`, `premiere_date`, `studios`, `file_path`, `path_key`, `added_at`, `user_name`, `watched_at`, `percent_complete`, `times_played` |
 | `storage` | one per configured storage path | `instance`, `path`, `total_bytes`, `used_bytes`, `free_bytes`, `used_percent`, `folder_size_bytes` |
 | `qbittorrent_files` | one per file in a torrent | not populated yet; see `docs/IMPROVEMENTS.md` |
 
@@ -651,7 +701,8 @@ enum, so a new media/history source is a small, well-defined change:
    its own table.
 
 `SourceFieldCatalogTests` will then check the new type's fields actually compile and
-execute against the real schema, and that it shares the media/history vocabulary.
+execute against the real schema, and that it only exposes fields its adapter can populate
+(set `SourceNaming.ProvidesMedia` / `ProvidesWatchHistory` for the new type).
 
 EF Core migrations live in `src/TorrentRuler.Infrastructure/Persistence/Migrations`; add
 a new one with:
@@ -665,9 +716,7 @@ dotnet ef migrations add <Name> \
 
 ## Screenshots
 
-_TODO: add screenshots of the Dashboard, Rules editor (visual builder + field
-reference panel), and Run history once the app has been run against a real qBittorrent
-instance._
+Screenshots of each page (desktop and 375px mobile) are in [`docs/screenshots/`](docs/screenshots/after).
 
 ## What's next
 

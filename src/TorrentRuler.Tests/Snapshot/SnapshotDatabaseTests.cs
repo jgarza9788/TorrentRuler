@@ -239,6 +239,22 @@ public class SnapshotDatabaseTests : IDisposable
     }
 
     [Theory]
+    [InlineData("/media/tv/show", "/media/tv/show", 0.99, 1)]
+    [InlineData("/media/tv/Show", "/media/tv/show", 1.0, 1)]       // case-insensitive
+    [InlineData("/media/tv/show", "/media/tv/shows", 0.9, 1)]      // one edit in 15 chars
+    [InlineData("/media/tv/show", "/data/movies/other", 0.8, 0)]
+    public void Udf_FuzzyMatch_AppliesThreshold(string a, string b, double t, long expected)
+    {
+        using var cmd = _db.Connection.CreateCommand();
+        cmd.CommandText = "SELECT fuzzy_match($a, $b, $t)";
+        cmd.Parameters.AddWithValue("$a", a);
+        cmd.Parameters.AddWithValue("$b", b);
+        cmd.Parameters.AddWithValue("$t", t);
+
+        Assert.Equal(expected, (long)cmd.ExecuteScalar()!);
+    }
+
+    [Theory]
     [InlineData("Show.S01E02.1080p.mkv", @"s\d{2}e\d{2}", 1)]      // case-insensitive by default
     [InlineData("Show.S01E02.1080p.mkv", @"(?-i)s\d{2}e\d{2}", 0)] // inline flag forces case-sensitivity
     [InlineData("Movie.2160p.mkv", "1080p|2160p", 1)]
@@ -364,6 +380,130 @@ public class SnapshotDatabaseTests : IDisposable
         // A type with no rows still has an empty table rather than not existing.
         Assert.Empty(Rows("tautulli"));
         Assert.Empty(Rows("jellyglance"));
+    }
+
+    [Fact]
+    public void Rebuild_HistoryWithoutPath_BorrowsTheLibraryItemsPathByExternalKey()
+    {
+        _db.Rebuild(new SnapshotInput
+        {
+            MediaItems =
+            [
+                new MediaItemRecord
+                {
+                    InstanceId = 1, InstanceName = "jf1", SourceType = SourceType.Jellyfin,
+                    ExternalKey = "abc", Title = "Foo", FilePaths = ["/Media/Movies/Foo.mkv"]
+                }
+            ],
+            WatchHistory =
+            [
+                new WatchHistoryRecord
+                {
+                    InstanceId = 2, InstanceName = "js1", SourceType = SourceType.Jellystat,
+                    ExternalKey = "abc", MediaTitle = "Foo", UserName = "alice"
+                },
+                new WatchHistoryRecord
+                {
+                    InstanceId = 2, InstanceName = "js1", SourceType = SourceType.Jellystat,
+                    ExternalKey = "unknown", MediaTitle = "Bar", UserName = "alice"
+                }
+            ]
+        });
+
+        using var cmd = _db.Connection.CreateCommand();
+        cmd.CommandText = "SELECT external_key, file_path, path_key FROM jellystat ORDER BY external_key";
+        using var reader = cmd.ExecuteReader();
+
+        Assert.True(reader.Read());
+        Assert.Equal("abc", reader.GetString(0));
+        Assert.Equal("/Media/Movies/Foo.mkv", reader.GetString(1));
+        Assert.Equal("/media/movies/foo.mkv", reader.GetString(2));
+
+        Assert.True(reader.Read());
+        Assert.Equal("unknown", reader.GetString(0));
+        Assert.True(reader.IsDBNull(1));
+        Assert.True(reader.IsDBNull(2));
+    }
+
+    [Fact]
+    public void Rebuild_StoresGenresMediaTypeAndTimesPlayed_ForBothKinds()
+    {
+        _db.Rebuild(new SnapshotInput
+        {
+            MediaItems =
+            [
+                new MediaItemRecord
+                {
+                    InstanceId = 1, InstanceName = "jf1", SourceType = SourceType.Jellyfin,
+                    ExternalKey = "m1", Title = "Foo", MediaType = "Movie", Genres = "Drama,Sci-Fi", CommunityRating = 7.4, CriticRating = 85
+                }
+            ],
+            WatchHistory =
+            [
+                new WatchHistoryRecord
+                {
+                    InstanceId = 2, InstanceName = "js1", SourceType = SourceType.Jellystat,
+                    ExternalKey = "m1", UserName = "alice", MediaType = "Movie", Genres = "Drama,Sci-Fi", TimesPlayed = 12, CommunityRating = 7.4, CriticRating = 85
+                }
+            ]
+        });
+
+        using var cmd = _db.Connection.CreateCommand();
+        cmd.CommandText = """
+            SELECT 'media', media_type, genres, times_played, community_rating, critic_rating FROM jellyfin
+            UNION ALL SELECT 'history', media_type, genres, times_played, community_rating, critic_rating FROM jellystat
+            """;
+        using var reader = cmd.ExecuteReader();
+
+        Assert.True(reader.Read());
+        Assert.Equal(("media", "Movie", "Drama,Sci-Fi"), (reader.GetString(0), reader.GetString(1), reader.GetString(2)));
+        Assert.True(reader.IsDBNull(3)); // a library item has no play count of its own
+        Assert.Equal((7.4, 85.0), (reader.GetDouble(4), reader.GetDouble(5)));
+        Assert.True(reader.Read());
+        Assert.Equal(("history", "Movie", "Drama,Sci-Fi", 12L), (reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetInt64(3)));
+        Assert.Equal((7.4, 85.0), (reader.GetDouble(4), reader.GetDouble(5)));
+    }
+
+    [Fact]
+    public void Rebuild_StoresDescriptiveMetadata_ForBothKinds()
+    {
+        var premiere = DateTimeOffset.Parse("2008-01-20T00:00:00Z");
+        _db.Rebuild(new SnapshotInput
+        {
+            MediaItems =
+            [
+                new MediaItemRecord
+                {
+                    InstanceId = 1, InstanceName = "pl1", SourceType = SourceType.Plex, ExternalKey = "m1", Title = "Pilot",
+                    OfficialRating = "TV-MA", ProductionYear = 2008, Overview = "Crime.", SortName = "pilot", OriginalTitle = "Pilot",
+                    SeriesName = "Breaking Bad", SeasonNumber = 1, EpisodeNumber = 2, RuntimeMinutes = 58.5, PremiereDate = premiere, Studios = "AMC"
+                }
+            ],
+            WatchHistory =
+            [
+                new WatchHistoryRecord
+                {
+                    InstanceId = 2, InstanceName = "t1", SourceType = SourceType.Tautulli, ExternalKey = "m1", UserName = "alice",
+                    OfficialRating = "TV-MA", ProductionYear = 2008, SeriesName = "Breaking Bad", SeasonNumber = 1, EpisodeNumber = 2
+                }
+            ]
+        });
+
+        using var cmd = _db.Connection.CreateCommand();
+        cmd.CommandText = """
+            SELECT official_rating, production_year, overview, sort_name, original_title, series_name, season_number,
+                   episode_number, runtime_minutes, premiere_date, studios FROM plex
+            UNION ALL SELECT official_rating, production_year, NULL, NULL, NULL, series_name, season_number,
+                   episode_number, NULL, NULL, NULL FROM tautulli
+            """;
+        using var reader = cmd.ExecuteReader();
+
+        Assert.True(reader.Read());
+        Assert.Equal(("TV-MA", 2008L, "Crime.", "pilot", "Pilot"), (reader.GetString(0), reader.GetInt64(1), reader.GetString(2), reader.GetString(3), reader.GetString(4)));
+        Assert.Equal(("Breaking Bad", 1L, 2L, 58.5, "AMC"), (reader.GetString(5), reader.GetInt64(6), reader.GetInt64(7), reader.GetDouble(8), reader.GetString(10)));
+        Assert.Equal(premiere, DateTimeOffset.Parse(reader.GetString(9)));
+        Assert.True(reader.Read());
+        Assert.Equal(("TV-MA", 2008L, "Breaking Bad"), (reader.GetString(0), reader.GetInt64(1), reader.GetString(5)));
     }
 
     private List<(string Kind, string Title, string Instance)> Rows(string table)

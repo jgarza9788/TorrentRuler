@@ -197,7 +197,7 @@ public class ActionExecutor(
 
     // .Trim() keeps the idempotency check and the post-move poll agreeing with the adapter,
     // which trims the destination before handing it to qBittorrent.
-    private static string NormalizePath(string? path) => (path ?? string.Empty).Trim().Replace('\\', '/').TrimEnd('/').ToLowerInvariant();
+    private static string NormalizePath(string? path) => (path ?? string.Empty).Trim().Replace('\\', '/').TrimEnd('/');
 
     private async Task<List<ActionResult>> ExportTorrentsAsync(
         SourceConnectionInfo connection,
@@ -268,6 +268,11 @@ public class ActionExecutor(
         var cleaned = new string(value
             .Select(c => c < ' ' || ReservedNameChars.Contains(c) ? '_' : c)
             .ToArray()).Trim();
+        if (cleaned is "" or "." or "..")
+        {
+            return "_";
+        }
+
         return cleaned.Length > 150 ? cleaned[..150].TrimEnd() : cleaned;
     }
 

@@ -275,6 +275,19 @@ function actionBuilder(initialJson) {
         removeAction(index) {
             this.actions.splice(index, 1);
         },
+        moveAction(index, delta) {
+            const to = index + delta;
+            if (to < 0 || to >= this.actions.length) return;
+            const [moved] = this.actions.splice(index, 1);
+            this.actions.splice(to, 0, moved);
+        },
+        label(type) {
+            return ({
+                add_tags: 'Add tags', remove_tags: 'Remove tags', set_category: 'Set category', move: 'Move',
+                set_upload_limit: 'Upload limit', set_download_limit: 'Download limit', export_torrent: 'Export .torrent',
+                start: 'Start', stop: 'Stop'
+            })[type] || type;
+        },
         serialize() {
             const out = this.actions.map(a => {
                 switch (a.type) {
@@ -430,34 +443,63 @@ document.addEventListener('DOMContentLoaded', initConditionModeToggle);
 // textarea authoritative for both paths. (display:none does not exclude a named field
 // from form serialisation.)
 function initAdvancedSqlEditor() {
-    const ta = document.getElementById('Input_AdvancedSqlWhere');
-    if (!ta || typeof CodeMirror === 'undefined') return;
+    const ta = document.getElementById('Input_AdvancedSql');
+    if (!ta || typeof qfMountSqlEditor === 'undefined') return;
 
-    const editor = CodeMirror.fromTextArea(ta, {
-        mode: 'text/x-sqlite',
-        lineNumbers: true,
-        matchBrackets: true,
-        lineWrapping: true,
-        // Tab has to keep moving focus: this is one field on a form with many.
-        extraKeys: { Tab: false, 'Shift-Tab': false }
+    // Shared mount (sql-editor.js): auto-sizes to the query and completes field keys, helpers
+    // and keywords. No onRun: Ctrl+Enter in a rule must not submit the form.
+    const editor = qfMountSqlEditor(ta, { hints: qfCatalogHints(window.qfSourceCatalog, window.qfUdfHelpers) });
+    window.qfAdvancedSqlEditor = editor;
+
+    // A Validate error that names a token ('near "X"') is marked in the editor, with its position.
+    document.body.addEventListener('htmx:afterSwap', (evt) => {
+        if (evt.detail.target?.id !== 'advanced-sql-preview') return;
+        const error = evt.detail.target.querySelector('.alert-danger');
+        const pos = qfMarkSqlError(editor, error ? error.textContent : null);
+        if (error && pos) {
+            const where = document.createElement('div');
+            where.className = 'small mt-1';
+            where.textContent = `Line ${pos.line}, column ${pos.col}`;
+            error.appendChild(where);
+        }
     });
-    editor.getWrapperElement().classList.add('qf-sql-editor');
-    editor.on('change', () => editor.save());
 
     // Mounted inside the display:none basic-mode pane, CodeMirror measures zero and
     // renders blank, so re-measure once the toggle has revealed it.
     const toggle = document.getElementById('conditionModeToggle');
     if (toggle) toggle.addEventListener('click', () => setTimeout(() => editor.refresh(), 0));
 
-    // Follow the app's theme picker. "Match system" removes the attribute entirely and
-    // this Bootstrap build reads the attribute only, so an untagged page is light.
-    function syncTheme() {
-        editor.setOption('theme',
-            document.documentElement.getAttribute('data-bs-theme') === 'dark'
-                ? 'material-darker' : 'default');
-    }
-    syncTheme();
-    new MutationObserver(syncTheme).observe(document.documentElement, { attributeFilter: ['data-bs-theme'] });
+    // Switching basic -> SQL shows the basic builder's condition as the full query it compiles
+    // to. Only an untouched box (empty, or still the new-rule template) is filled silently; real
+    // SQL is replaced only if the user agrees. Switching back never touches the builder.
+    // (This listener runs after initConditionModeToggle's, so the hidden field already holds the new mode.)
+    const template = ta.dataset.template || '';
+    if (toggle) toggle.addEventListener('click', async () => {
+        if (document.getElementById('useAdvancedSqlValue')?.value.toLowerCase() !== 'true') return;
+
+        const current = editor.getValue().trim();
+        const untouched = current === '' || current === template.trim();
+        let generated;
+        try {
+            const response = await fetch('?handler=PreviewCondition', { method: 'POST', body: new FormData(ta.form) });
+            if (!response.ok) return; // an incomplete builder has no query to offer; leave the box alone
+            generated = await response.text();
+        } catch {
+            return;
+        }
+
+        if (generated.trim() === current) return;
+        if (untouched || confirm('Replace your SQL with the query generated from the basic builder?')) {
+            editor.setValue(generated);
+        }
+    });
+
+    // "Test in SQL sandbox": the live editor content, in a new tab.
+    const testBtn = document.getElementById('testInSandbox');
+    if (testBtn) testBtn.addEventListener('click', () => {
+        window.open('/Sandbox?sql=' + encodeURIComponent(editor.getValue()), '_blank', 'noopener');
+    });
+
 }
 
 document.addEventListener('DOMContentLoaded', initAdvancedSqlEditor);
@@ -504,3 +546,28 @@ function fieldReferencePanel(catalog, udfHelpers) {
         }
     };
 }
+
+
+// Unsaved changes: warn when leaving the editor with edits that weren't saved. The baseline is the
+// form as first rendered (after Alpine and CodeMirror have written their hidden fields); Save
+// clears the warning so its own navigation isn't questioned. htmx requests (Validate, Dry run,
+// previews) don't navigate, so they never trigger it.
+function initUnsavedChangesGuard() {
+    const form = document.getElementById('ruleForm');
+    if (!form) return;
+
+    const snapshot = () => new URLSearchParams(new FormData(form)).toString();
+    let baseline = null;
+    let saving = false;
+    // Alpine renders the hidden JSON fields after DOMContentLoaded; take the baseline once it has.
+    setTimeout(() => { baseline = snapshot(); }, 300);
+
+    form.addEventListener('submit', () => { saving = true; });
+    window.addEventListener('beforeunload', (e) => {
+        if (saving || baseline === null || snapshot() === baseline) return;
+        e.preventDefault();
+        e.returnValue = '';
+    });
+}
+
+document.addEventListener('DOMContentLoaded', initUnsavedChangesGuard);

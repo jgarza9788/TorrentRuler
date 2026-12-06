@@ -189,7 +189,21 @@ public class SnapshotDatabase : IDisposable
         using var insert = _connection.CreateCommand();
         insert.Transaction = tx;
 
-        foreach (var m in mediaItems)
+        var mediaList = mediaItems as IReadOnlyCollection<MediaItemRecord> ?? mediaItems.ToList();
+
+        // external_key -> a library file path, for watch events that name the item but carry no
+        // path of their own (Jellystat when its item lookup failed). Borrowing the library item's
+        // path is what lets such a row correlate to a torrent by path_key at all.
+        var pathByExternalKey = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var m in mediaList)
+        {
+            if (m.FilePaths.Count > 0)
+            {
+                pathByExternalKey.TryAdd(m.ExternalKey, m.FilePaths[0]);
+            }
+        }
+
+        foreach (var m in mediaList)
         {
             // One row per file path -- almost always exactly one, but a multi-version Plex
             // item can have more than one, and an item with none still gets a single row
@@ -205,32 +219,66 @@ public class SnapshotDatabase : IDisposable
                 insert.Parameters.AddWithValue("$external_key", m.ExternalKey);
                 insert.Parameters.AddWithValue("$title", m.Title);
                 insert.Parameters.AddWithValue("$media_type", DbValues.Of(m.MediaType));
+                insert.Parameters.AddWithValue("$genres", DbValues.Of(m.Genres));
+                insert.Parameters.AddWithValue("$community_rating", DbValues.Of(m.CommunityRating));
+                insert.Parameters.AddWithValue("$critic_rating", DbValues.Of(m.CriticRating));
+                insert.Parameters.AddWithValue("$official_rating", DbValues.Of(m.OfficialRating));
+                insert.Parameters.AddWithValue("$production_year", DbValues.Of(m.ProductionYear));
+                insert.Parameters.AddWithValue("$overview", DbValues.Of(m.Overview));
+                insert.Parameters.AddWithValue("$sort_name", DbValues.Of(m.SortName));
+                insert.Parameters.AddWithValue("$original_title", DbValues.Of(m.OriginalTitle));
+                insert.Parameters.AddWithValue("$series_name", DbValues.Of(m.SeriesName));
+                insert.Parameters.AddWithValue("$season_number", DbValues.Of(m.SeasonNumber));
+                insert.Parameters.AddWithValue("$episode_number", DbValues.Of(m.EpisodeNumber));
+                insert.Parameters.AddWithValue("$runtime_minutes", DbValues.Of(m.RuntimeMinutes));
+                insert.Parameters.AddWithValue("$premiere_date", DbValues.Of(m.PremiereDate));
+                insert.Parameters.AddWithValue("$studios", DbValues.Of(m.Studios));
                 insert.Parameters.AddWithValue("$file_path", DbValues.Of(filePath));
                 insert.Parameters.AddWithValue("$path_key", DbValues.Of(PathKeyNormalizer.Normalize(filePath, rules)));
                 insert.Parameters.AddWithValue("$added_at", DbValues.Of(m.AddedAt));
                 insert.Parameters.AddWithValue("$user_name", DBNull.Value);
                 insert.Parameters.AddWithValue("$watched_at", DBNull.Value);
                 insert.Parameters.AddWithValue("$percent_complete", DBNull.Value);
+                insert.Parameters.AddWithValue("$times_played", DBNull.Value);
                 insert.ExecuteNonQuery();
             }
         }
 
         foreach (var w in watchHistory)
         {
+            var filePath = string.IsNullOrEmpty(w.FilePath) && w.ExternalKey is not null
+                ? pathByExternalKey.GetValueOrDefault(w.ExternalKey)
+                : w.FilePath;
+
             insert.CommandText = InsertInto(w.SourceType);
             insert.Parameters.Clear();
             insert.Parameters.AddWithValue("$instance_id", w.InstanceId);
             insert.Parameters.AddWithValue("$instance", w.InstanceName);
             insert.Parameters.AddWithValue("$kind", SnapshotSchema.KindHistory);
-            insert.Parameters.AddWithValue("$external_key", DBNull.Value);
+            insert.Parameters.AddWithValue("$external_key", DbValues.Of(w.ExternalKey));
             insert.Parameters.AddWithValue("$title", DbValues.Of(w.MediaTitle));
-            insert.Parameters.AddWithValue("$media_type", DBNull.Value);
-            insert.Parameters.AddWithValue("$file_path", DbValues.Of(w.FilePath));
-            insert.Parameters.AddWithValue("$path_key", DbValues.Of(PathKeyNormalizer.Normalize(w.FilePath, rules)));
+            insert.Parameters.AddWithValue("$media_type", DbValues.Of(w.MediaType));
+            insert.Parameters.AddWithValue("$genres", DbValues.Of(w.Genres));
+            insert.Parameters.AddWithValue("$community_rating", DbValues.Of(w.CommunityRating));
+            insert.Parameters.AddWithValue("$critic_rating", DbValues.Of(w.CriticRating));
+            insert.Parameters.AddWithValue("$official_rating", DbValues.Of(w.OfficialRating));
+            insert.Parameters.AddWithValue("$production_year", DbValues.Of(w.ProductionYear));
+            insert.Parameters.AddWithValue("$overview", DbValues.Of(w.Overview));
+            insert.Parameters.AddWithValue("$sort_name", DbValues.Of(w.SortName));
+            insert.Parameters.AddWithValue("$original_title", DbValues.Of(w.OriginalTitle));
+            insert.Parameters.AddWithValue("$series_name", DbValues.Of(w.SeriesName));
+            insert.Parameters.AddWithValue("$season_number", DbValues.Of(w.SeasonNumber));
+            insert.Parameters.AddWithValue("$episode_number", DbValues.Of(w.EpisodeNumber));
+            insert.Parameters.AddWithValue("$runtime_minutes", DbValues.Of(w.RuntimeMinutes));
+            insert.Parameters.AddWithValue("$premiere_date", DbValues.Of(w.PremiereDate));
+            insert.Parameters.AddWithValue("$studios", DbValues.Of(w.Studios));
+            insert.Parameters.AddWithValue("$file_path", DbValues.Of(filePath));
+            insert.Parameters.AddWithValue("$path_key", DbValues.Of(PathKeyNormalizer.Normalize(filePath, rules)));
             insert.Parameters.AddWithValue("$added_at", DBNull.Value);
             insert.Parameters.AddWithValue("$user_name", DbValues.Of(w.UserName));
             insert.Parameters.AddWithValue("$watched_at", DbValues.Of(w.WatchedAt));
             insert.Parameters.AddWithValue("$percent_complete", DbValues.Of(w.PercentComplete));
+            insert.Parameters.AddWithValue("$times_played", DbValues.Of(w.TimesPlayed));
             insert.ExecuteNonQuery();
         }
     }
@@ -245,11 +293,11 @@ public class SnapshotDatabase : IDisposable
 
         return $"""
             INSERT INTO {SnapshotSchema.TableFor(type)}
-            (instance_id, instance, kind, external_key, title, media_type, file_path, path_key,
-             added_at, user_name, watched_at, percent_complete)
+            (instance_id, instance, kind, external_key, title, media_type, genres, community_rating, critic_rating, official_rating, production_year, overview, sort_name, original_title, series_name, season_number, episode_number, runtime_minutes, premiere_date, studios, file_path, path_key,
+             added_at, user_name, watched_at, percent_complete, times_played)
             VALUES
-            ($instance_id, $instance, $kind, $external_key, $title, $media_type, $file_path, $path_key,
-             $added_at, $user_name, $watched_at, $percent_complete)
+            ($instance_id, $instance, $kind, $external_key, $title, $media_type, $genres, $community_rating, $critic_rating, $official_rating, $production_year, $overview, $sort_name, $original_title, $series_name, $season_number, $episode_number, $runtime_minutes, $premiere_date, $studios, $file_path, $path_key,
+             $added_at, $user_name, $watched_at, $percent_complete, $times_played)
             """;
     }
 

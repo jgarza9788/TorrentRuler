@@ -18,3 +18,9 @@ data/
 # OS
 .DS_Store
 Thumbs.db
+
+# Node tooling (tools/screenshots)
+node_modules/
+
+# Runtime logs
+log/

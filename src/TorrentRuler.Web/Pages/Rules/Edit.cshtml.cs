@@ -36,10 +36,14 @@ public class EditModel(
         CommonSchedulePresets.Presets.Select(p => new { label = p.Label, cron = p.CronExpression }));
     public IReadOnlyList<(string Signature, string Description)> UdfHelpers => SourceFieldCatalog.Helpers;
 
-    public async Task<IActionResult> OnGetAsync(int? id, CancellationToken ct)
+    /// <param name="sql">From the SQL sandbox's "Use as rule": start a new rule in advanced mode with this query.</param>
+    public async Task<IActionResult> OnGetAsync(int? id, string? sql, CancellationToken ct)
     {
         if (id is null)
         {
+            Input.UseAdvancedSql = !string.IsNullOrWhiteSpace(sql);
+            Input.AdvancedSql = Input.UseAdvancedSql ? sql : AdvancedSqlTemplate.NewRule;
+
             // New rule: seed the schedule timezone from the global setting rather than the
             // hard-coded "UTC" on InputModel, so it matches what Settings shows by default.
             Input.TimeZoneId = await db.AppSettings.AsNoTracking()
@@ -68,7 +72,7 @@ public class EditModel(
                 TimeZoneId = rule.TimeZoneId,
                 TargetInstanceIds = JsonSerializer.Deserialize<List<int>>(rule.TargetInstanceIdsJson) ?? [],
                 UseAdvancedSql = rule.UseAdvancedSql,
-                AdvancedSqlWhere = rule.AdvancedSqlWhere,
+                AdvancedSql = rule.AdvancedSql,
                 ConditionTreeJson = rule.ConditionTreeJson,
                 ActionsJson = rule.ActionsJson
             };
@@ -88,17 +92,17 @@ public class EditModel(
 
         if (Input.UseAdvancedSql)
         {
-            if (string.IsNullOrWhiteSpace(Input.AdvancedSqlWhere))
+            if (string.IsNullOrWhiteSpace(Input.AdvancedSql))
             {
-                ModelState.AddModelError("Input.AdvancedSqlWhere", "Advanced SQL cannot be empty.");
+                ModelState.AddModelError("Input.AdvancedSql", "Advanced SQL cannot be empty.");
             }
             else
             {
                 using var snapshot = new SnapshotDatabase();
-                var validation = advancedSqlExecutor.Validate(snapshot, Input.AdvancedSqlWhere, AdvancedSqlMode.WhereClause);
+                var validation = advancedSqlExecutor.Validate(snapshot, Input.AdvancedSql);
                 if (!validation.IsValid)
                 {
-                    ModelState.AddModelError("Input.AdvancedSqlWhere", validation.ErrorMessage!);
+                    ModelState.AddModelError("Input.AdvancedSql", validation.ErrorMessage!);
                 }
             }
         }
@@ -130,10 +134,8 @@ public class EditModel(
             ModelState.AddModelError("Input.ActionsJson", "At least one action is required.");
         }
 
-        if (Input.TargetInstanceIds.Count == 0)
-        {
-            ModelState.AddModelError("Input.TargetInstanceIds", "Select at least one target qBittorrent instance.");
-        }
+        // No target instances means every qBittorrent instance -- the engine's own reading of an
+        // empty list, and what the editor's "All qBittorrent instances" option posts.
 
         if (!ModelState.IsValid)
         {
@@ -175,13 +177,14 @@ public class EditModel(
         rule.CronExpression = Input.CronExpression;
         rule.TimeZoneId = Input.TimeZoneId;
         rule.UseAdvancedSql = Input.UseAdvancedSql;
-        rule.AdvancedSqlWhere = Input.AdvancedSqlWhere;
+        rule.AdvancedSql = Input.AdvancedSql;
         rule.ConditionTreeJson = Input.ConditionTreeJson;
         rule.ActionsJson = Input.ActionsJson;
         rule.TargetInstanceIdsJson = JsonSerializer.Serialize(Input.TargetInstanceIds);
         rule.UpdatedAt = now;
 
         await db.SaveChangesAsync(ct);
+        Toasts.Add(TempData, ToastKind.Success, $"Saved rule \"{rule.Name}\".");
         return RedirectToPage("/Rules/Index");
     }
 
@@ -193,7 +196,8 @@ public class EditModel(
                 ?? throw new InvalidOperationException("Condition is empty.");
             var targetIds = Input.TargetInstanceIds.Count > 0 ? Input.TargetInstanceIds : null;
             var compiled = conditionCompiler.Compile(tree, await fieldContextProvider.GetAsync(ct), targetIds);
-            return Content(compiled.Sql, "text/plain");
+            // Parameters written in as literals: this is what "Switch to SQL" drops into the editor.
+            return Content(compiled.ToDisplaySql(), "text/plain");
         }
         catch (Exception ex)
         {
@@ -212,7 +216,7 @@ public class EditModel(
         var draft = new RuleDraft(
             ConditionTreeJson: Input.ConditionTreeJson,
             UseAdvancedSql: Input.UseAdvancedSql,
-            AdvancedSqlWhere: Input.AdvancedSqlWhere,
+            AdvancedSql: Input.AdvancedSql,
             ActionsJson: Input.ActionsJson,
             TargetInstanceIds: Input.TargetInstanceIds);
 
@@ -220,36 +224,41 @@ public class EditModel(
         return Partial("_DryRunResult", preview);
     }
 
+    /// <summary>
+    /// HTMX handler for the advanced-SQL Validate button. Runs against a freshly built snapshot (not
+    /// an empty one) so the result can show how many torrents match and the query's first rows.
+    /// Always 200: htmx doesn't swap error responses, and an invalid query is a normal result here.
+    /// </summary>
     public async Task<IActionResult> OnPostValidateAdvancedSqlAsync(CancellationToken ct)
     {
-        using var snapshot = new SnapshotDatabase();
-        var validation = advancedSqlExecutor.Validate(
-            snapshot, Input.AdvancedSqlWhere ?? "", AdvancedSqlMode.WhereClause, await fieldContextProvider.GetAsync(ct));
-        if (!validation.IsValid)
-        {
-            Response.StatusCode = 400;
-            return Content($"Invalid: {validation.ErrorMessage}", "text/plain");
-        }
-        return Content(validation.CompiledSql!, "text/plain");
+        using var snapshot = await ruleRunner.BuildSandboxSnapshotAsync(ct);
+        var preview = await advancedSqlExecutor.PreviewAsync(
+            snapshot, Input.AdvancedSql ?? "", await fieldContextProvider.GetAsync(ct), ct);
+        return Partial("_AdvancedSqlPreview", preview);
     }
 
+    /// <summary>One schedule preview: the cron in words and its next runs, or why it's invalid.</summary>
+    public sealed record SchedulePreview(string? Error, string? Description, IReadOnlyList<string> NextRuns);
+
+    /// <summary>
+    /// HTMX handler behind the live schedule preview (fires as the cron / timezone fields change).
+    /// Always 200 -- an invalid expression mid-typing is a normal result, and htmx won't swap a 4xx.
+    /// </summary>
     public IActionResult OnPostPreviewSchedule()
     {
         var validation = CronValidator.Validate(Input.CronExpression, Input.TimeZoneId);
         if (!validation.IsValid)
         {
-            Response.StatusCode = 400;
-            return Content(validation.ErrorMessage!, "text/plain");
+            return Partial("_SchedulePreview", new SchedulePreview(validation.ErrorMessage, null, []));
         }
 
         var description = CronDescriptionService.Describe(Input.CronExpression);
         var cron = CronExpression.Parse(Input.CronExpression, CronFormat.Standard);
         var tz = TimeZoneInfo.FindSystemTimeZoneById(Input.TimeZoneId);
-        var nextRuns = CronValidator.GetNextOccurrences(cron, tz, DateTimeOffset.UtcNow, 3);
-
-        var lines = new List<string> { description, "" };
-        lines.AddRange(nextRuns.Select(r => $"  next: {TimeZoneInfo.ConvertTime(r, tz):yyyy-MM-dd HH:mm} ({Input.TimeZoneId})"));
-        return Content(string.Join("\n", lines), "text/plain");
+        var nextRuns = CronValidator.GetNextOccurrences(cron, tz, DateTimeOffset.UtcNow, 5)
+            .Select(r => $"{TimeZoneInfo.ConvertTime(r, tz):ddd yyyy-MM-dd HH:mm}")
+            .ToList();
+        return Partial("_SchedulePreview", new SchedulePreview(null, $"{description} ({Input.TimeZoneId})", nextRuns));
     }
 
     private async Task LoadReferenceDataAsync(CancellationToken ct)
@@ -322,7 +331,8 @@ public class EditModel(
         public List<int> TargetInstanceIds { get; set; } = [];
 
         public bool UseAdvancedSql { get; set; }
-        public string? AdvancedSqlWhere { get; set; }
+        [Display(Name = "Query")]
+        public string? AdvancedSql { get; set; }
         public string ConditionTreeJson { get; set; } = """{"kind":"group","Operator":"And","Children":[]}""";
         public string ActionsJson { get; set; } = "[]";
     }

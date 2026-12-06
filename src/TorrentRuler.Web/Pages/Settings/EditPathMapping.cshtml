@@ -2,6 +2,7 @@
 @model TorrentRuler.Web.Pages.Settings.EditPathMappingModel
 @{
     ViewData["Title"] = Model.IsNew ? "Add path mapping" : "Edit path mapping";
+    ViewData["FormPage"] = true;
 }
 
 <div class="qf-card" style="max-width: 560px;">
@@ -33,7 +34,7 @@
             </div>
 
             <div class="mt-4 d-flex gap-2">
-                <button type="submit" class="btn btn-primary qf-ico-btn"><span class="qf-icon qf-icon--save" aria-hidden="true"></span>Save</button>
+                <button type="submit" class="btn btn-primary qf-ico-btn"><i class="ti ti-device-floppy" aria-hidden="true"></i>Save</button>
                 <a asp-page="/Settings/Index" class="btn btn-outline-secondary">Cancel</a>
             </div>
         </form>

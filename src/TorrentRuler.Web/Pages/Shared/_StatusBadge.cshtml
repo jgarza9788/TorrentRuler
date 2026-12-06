@@ -1,12 +1,12 @@
 @model TorrentRuler.Core.Domain.RunOutcome
 @{
-    var (cls, label) = Model switch
+    var (cls, icon, label) = Model switch
     {
-        TorrentRuler.Core.Domain.RunOutcome.Success => ("qf-badge-success", "Success"),
-        TorrentRuler.Core.Domain.RunOutcome.PartialFailure => ("qf-badge-warning", "Partial failure"),
-        TorrentRuler.Core.Domain.RunOutcome.Failed => ("qf-badge-danger", "Failed"),
-        TorrentRuler.Core.Domain.RunOutcome.Skipped => ("qf-badge-secondary", "Skipped"),
-        _ => ("qf-badge-secondary", Model.ToString())
+        TorrentRuler.Core.Domain.RunOutcome.Success => ("qf-badge-success", "ti-circle-check", "Success"),
+        TorrentRuler.Core.Domain.RunOutcome.PartialFailure => ("qf-badge-warning", "ti-alert-triangle", "Partial failure"),
+        TorrentRuler.Core.Domain.RunOutcome.Failed => ("qf-badge-danger", "ti-circle-x", "Failed"),
+        TorrentRuler.Core.Domain.RunOutcome.Skipped => ("qf-badge-secondary", "ti-circle-minus", "Skipped"),
+        _ => ("qf-badge-secondary", "ti-help-circle", Model.ToString())
     };
 }
-<span class="qf-badge @cls"><span class="qf-badge-dot"></span>@label</span>
+<span class="qf-badge @cls"><i class="ti @icon" aria-hidden="true"></i>@label</span>

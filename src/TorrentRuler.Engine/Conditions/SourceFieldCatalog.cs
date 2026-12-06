@@ -9,10 +9,9 @@ namespace TorrentRuler.Engine.Conditions;
 /// key listed here -- and it is also what the field reference panel introspects instead of
 /// hand-maintaining a field list.
 ///
-/// Every media/history source type shares one field set, because they share one table shape.
-/// That is deliberate: which of those fields actually carry values for a given source is a
-/// property of the adapter, not of the query language, and a field a source never populates
-/// simply reads NULL rather than being a different key on every type.
+/// Media/history source types share one table shape, but each type only exposes the fields its
+/// adapter can populate: media sources (Plex, Jellyfin) get the media fields, history sources
+/// (Tautulli, Jellystat, Jellyglance) get the watch-history fields.
 /// </summary>
 public static class SourceFieldCatalog
 {
@@ -27,6 +26,8 @@ public static class SourceFieldCatalog
         ("days_since(timestamp)", "Days between now and an ISO-8601 timestamp column. NULL if the timestamp is NULL."),
         ("size_gb(bytes)", "Converts a byte count to gigabytes (decimal, 1e9). NULL if bytes is NULL."),
         ("path_matches(a, b)", "True if two normalized path_keys are equal, or one contains the other."),
+        ("fuzzy_match(a, b, t)", "True if a and b are at least t similar (0-1, case-insensitive edit-distance ratio). Use to join paths that differ slightly, e.g. fuzzy_match(t.path_key, j.path_key, 0.85)."),
+        ("fuzzy_score(a, b)", "Similarity of a and b from 0 (nothing alike) to 1 (identical). NULL if either is NULL."),
         ("regexp(pattern, text)", "True if text matches the .NET regex pattern; also usable as 'text REGEXP pattern'. Case-insensitive unless the pattern has (?-i). NULL if either argument is NULL.")
     ];
 
@@ -56,10 +57,19 @@ public static class SourceFieldCatalog
         };
 
         // One shared field set across the six media/history types -- one table shape, one vocabulary.
-        var mediaHistoryFields = MediaHistoryFields();
+        var allMediaHistoryFields = MediaHistoryFields();
         foreach (var type in SourceNaming.MediaHistoryTypes)
         {
             var key = SourceNaming.TypeKey(type);
+            // Only expose fields this source's adapter can actually populate.
+            var mediaHistoryFields = allMediaHistoryFields
+                .Where(f => f.Value.KindFilter switch
+                {
+                    KindMedia => SourceNaming.ProvidesMedia(type),
+                    KindHistory => SourceNaming.ProvidesWatchHistory(type),
+                    _ => true
+                })
+                .ToDictionary(f => f.Key, f => f.Value, StringComparer.Ordinal);
             types[key] = new SourceTypeDefinition
             {
                 TypeKey = key,
@@ -125,15 +135,30 @@ public static class SourceFieldCatalog
     private static IReadOnlyDictionary<string, FieldDefinition> MediaHistoryFields() => Index(
         Row("kind", "{alias}.kind", FieldValueType.Text, "Which kind of row this is: 'media' (a library item) or 'history' (a playback event).", "history"),
         Row("title", "{alias}.title", FieldValueType.Text, "Item title, as reported by the source.", "Foo (2020)"),
-        Row("file_path", "{alias}.file_path", FieldValueType.Text, "File path the source reported for this row.", "/media/movies/Foo.mkv"),
+        Row("file_path", "{alias}.file_path", FieldValueType.Text, "File path the source reported for this row (for a watch event with none, the path of the library item with the same external_key).", "/media/movies/Foo.mkv"),
+        Row("external_key", "{alias}.external_key", FieldValueType.Text, "The media server's id for the item. A watch event and its library item share it (Jellystat <-> Jellyfin item id, Tautulli <-> Plex rating key).", "12345"),
 
-        RowOfKind("media_type", "{alias}.media_type", FieldValueType.Text, KindMedia, "movie, episode, etc. as reported by the source.", "movie"),
-        RowOfKind("external_key", "{alias}.external_key", FieldValueType.Text, KindMedia, "The source's own id for the library item.", "12345"),
-        RowOfKind("added_at", "{alias}.added_at", FieldValueType.DateTime, KindMedia, "When the media library added this item.", "2026-01-01T00:00:00+00:00"),
+        Row("media_type", "{alias}.media_type", FieldValueType.Text, "movie, episode, etc. as reported by the source (Movie / Episode from Jellyfin and Jellystat).", "Movie"),
+        Row("genres", "{alias}.genres", FieldValueType.Text, "The item's genres, comma-separated; use Contains to match one genre.", "Drama,Sci-Fi"),
+        Row("community_rating", "{alias}.community_rating", FieldValueType.Real, "The item's community (audience) rating, as the source reports it (Jellyfin: 0-10).", "7.4"),
+        Row("critic_rating", "{alias}.critic_rating", FieldValueType.Real, "The item's critic rating, as the source reports it (Jellyfin: 0-100).", "85"),
+        Row("official_rating", "{alias}.official_rating", FieldValueType.Text, "The content rating, as the source reports it (Jellyfin and Plex).", "PG-13"),
+        Row("production_year", "{alias}.production_year", FieldValueType.Integer, "The year the item was produced or released.", "2020"),
+        Row("overview", "{alias}.overview", FieldValueType.Text, "The item's synopsis; use Contains to search it.", "A hacker learns the truth about his reality."),
+        Row("sort_name", "{alias}.sort_name", FieldValueType.Text, "The title the source sorts by (no leading 'The').", "Matrix, The"),
+        Row("original_title", "{alias}.original_title", FieldValueType.Text, "The title in its original language.", "The Matrix"),
+        Row("series_name", "{alias}.series_name", FieldValueType.Text, "For an episode, the name of its series.", "Breaking Bad"),
+        Row("season_number", "{alias}.season_number", FieldValueType.Integer, "For an episode, its season number.", "2"),
+        Row("episode_number", "{alias}.episode_number", FieldValueType.Integer, "For an episode, its number within the season.", "5"),
+        Row("runtime_minutes", "{alias}.runtime_minutes", FieldValueType.Real, "How long the item runs, in minutes.", "136.0"),
+        Row("premiere_date", "{alias}.premiere_date", FieldValueType.DateTime, "When the item first aired or was released.", "1999-03-31T00:00:00+00:00"),
+        Row("studios", "{alias}.studios", FieldValueType.Text, "The item's studios, comma-separated; use Contains to match one.", "Warner Bros."),
+        RowOfKind("added_at","{alias}.added_at", FieldValueType.DateTime, KindMedia, "When the media library added this item.", "2026-01-01T00:00:00+00:00"),
         RowOfKind("days_since_added", "days_since({alias}.added_at)", FieldValueType.Real, KindMedia, "Days since the media library added this item.", "42.5"),
 
         RowOfKind("user_name", "{alias}.user_name", FieldValueType.Text, KindHistory, "Viewer's username.", "alice"),
         RowOfKind("percent_complete", "{alias}.percent_complete", FieldValueType.Real, KindHistory, "Percent of the item watched, 0..100.", "95.0"),
+        RowOfKind("times_played", "{alias}.times_played", FieldValueType.Integer, KindHistory, "How many times the item has been played, as the source counts it (Jellystat's times_played across users; Jellyfin's PlayCount for that user).", "12"),
         RowOfKind("watched_at", "{alias}.watched_at", FieldValueType.DateTime, KindHistory, "When this watch event occurred.", "2026-01-01T00:00:00+00:00"),
         RowOfKind("days_since_watched", "days_since({alias}.watched_at)", FieldValueType.Real, KindHistory, "Days since this watch event.", "10.2"),
 

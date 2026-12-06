@@ -131,15 +131,31 @@ internal static class SnapshotSchema
             external_key TEXT,
             title TEXT,
             media_type TEXT,
+            genres TEXT,
+            community_rating REAL,
+            critic_rating REAL,
+            official_rating TEXT,
+            production_year INTEGER,
+            overview TEXT,
+            sort_name TEXT,
+            original_title TEXT,
+            series_name TEXT,
+            season_number INTEGER,
+            episode_number INTEGER,
+            runtime_minutes REAL,
+            premiere_date TEXT,
+            studios TEXT,
             file_path TEXT,
             path_key TEXT,
             added_at TEXT,
             user_name TEXT,
             watched_at TEXT,
-            percent_complete REAL
+            percent_complete REAL,
+            times_played INTEGER
         );
         CREATE INDEX ix_{table}_path_key ON {table}(path_key, kind, instance);
         CREATE INDEX ix_{table}_instance ON {table}(instance);
+        CREATE INDEX ix_{table}_external_key ON {table}(external_key);
         """;
 
     /// <summary>The table name for a source type -- identical to its field-key type segment.</summary>
@@ -209,5 +225,49 @@ internal static class SnapshotSchema
             }
             return CompileRegex(pattern).IsMatch(input) ? 1L : 0L;
         });
+
+        // fuzzy_score(a, b) -> similarity in [0,1] (1 = identical, case-insensitive), based on
+        // Levenshtein edit distance relative to the longer string. NULL if either is NULL.
+        connection.CreateFunction<string?, string?, double?>("fuzzy_score", (a, b) =>
+            a is null || b is null ? null : Similarity(a, b));
+
+        // fuzzy_match(a, b, t) -> 1 if fuzzy_score(a, b) >= t (t in 0..1), else 0. NULL inputs
+        // never match. Intended for joining path_keys that differ slightly between sources.
+        connection.CreateFunction<string?, string?, double?, long>("fuzzy_match", (a, b, t) =>
+            a is null || b is null || t is null ? 0 : Similarity(a, b) >= t.Value ? 1 : 0);
+    }
+
+    internal static double Similarity(string a, string b)
+    {
+        if (a.Length == 0 && b.Length == 0)
+        {
+            return 1;
+        }
+
+        var maxLen = Math.Max(a.Length, b.Length);
+        return 1.0 - (double)Levenshtein(a.ToLowerInvariant(), b.ToLowerInvariant()) / maxLen;
+    }
+
+    private static int Levenshtein(string a, string b)
+    {
+        var prev = new int[b.Length + 1];
+        var curr = new int[b.Length + 1];
+        for (var j = 0; j <= b.Length; j++)
+        {
+            prev[j] = j;
+        }
+
+        for (var i = 1; i <= a.Length; i++)
+        {
+            curr[0] = i;
+            for (var j = 1; j <= b.Length; j++)
+            {
+                var cost = a[i - 1] == b[j - 1] ? 0 : 1;
+                curr[j] = Math.Min(Math.Min(curr[j - 1] + 1, prev[j] + 1), prev[j - 1] + cost);
+            }
+            (prev, curr) = (curr, prev);
+        }
+
+        return prev[b.Length];
     }
 }

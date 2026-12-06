@@ -80,12 +80,12 @@ public class RuleRunner(
 
     private async Task RunCoreAsync(Rule rule, AppSettings settings, RunRecord run, CancellationToken ct)
     {
-        var (instances, resolution, snapshot, _) = await BuildSnapshotAsync(ct);
+        var (instances, resolution, snapshot, _) = await BuildSnapshotAsync(ct, failOnMissingSource: true);
         using (snapshot)
         {
             var targetInstanceIds = JsonSerializer.Deserialize<List<int>>(rule.TargetInstanceIdsJson) ?? [];
             var matches = await EvaluateAsync(
-                snapshot, resolution, rule.ConditionTreeJson, rule.UseAdvancedSql, rule.AdvancedSqlWhere, targetInstanceIds, ct);
+                snapshot, resolution, rule.ConditionTreeJson, rule.UseAdvancedSql, rule.AdvancedSql, targetInstanceIds, ct);
 
             run.MatchedCount = matches.Count;
 
@@ -111,7 +111,7 @@ public class RuleRunner(
             using (snapshot)
             {
                 var matches = await EvaluateAsync(
-                    snapshot, resolution, draft.ConditionTreeJson, draft.UseAdvancedSql, draft.AdvancedSqlWhere, draft.TargetInstanceIds, ct);
+                    snapshot, resolution, draft.ConditionTreeJson, draft.UseAdvancedSql, draft.AdvancedSql, draft.TargetInstanceIds, ct);
 
                 var actionDefinitions = JsonSerializer.Deserialize<List<ActionDefinition>>(draft.ActionsJson) ?? [];
                 var instancesById = instances.ToDictionary(i => i.Id, ToConnectionInfo);
@@ -140,8 +140,11 @@ public class RuleRunner(
                     MatchedCount: matches.Count,
                     TorrentsInSnapshot: torrentCount,
                     Actions: lines,
-                    SampleMatchedHashes: matches.Select(m => m.TorrentHash).Take(15).ToList(),
-                    Error: null);
+                    SampleMatches: PreviewTorrentLookup.Describe(snapshot, matches, RulePreview.SampleSize),
+                    Error: null,
+                    Query: draft.UseAdvancedSql && !string.IsNullOrWhiteSpace(draft.AdvancedSql)
+                        ? await advancedSqlExecutor.PreviewAsync(snapshot, draft.AdvancedSql, resolution, ct)
+                        : null);
             }
         }
         catch (Exception ex)
@@ -151,12 +154,29 @@ public class RuleRunner(
         }
     }
 
-    private async Task<(List<Instance> Instances, FieldResolutionContext Resolution, SnapshotDatabase Snapshot, int TorrentCount)> BuildSnapshotAsync(CancellationToken ct)
+    public async Task<SnapshotDatabase> BuildSandboxSnapshotAsync(CancellationToken ct = default) =>
+        (await BuildSnapshotAsync(ct)).Snapshot;
+
+    private async Task<(List<Instance> Instances, FieldResolutionContext Resolution, SnapshotDatabase Snapshot, int TorrentCount)> BuildSnapshotAsync(CancellationToken ct, bool failOnMissingSource = false)
     {
         var instances = await db.Instances.Where(i => i.Enabled).ToListAsync(ct);
         var connections = instances.Select(ToConnectionInfo).ToList();
 
-        await refreshCoordinator.RefreshAsync(connections, forceRefresh: false, ct);
+        var refresh = await refreshCoordinator.RefreshAsync(connections, forceRefresh: false, ct);
+
+        // A source that failed to refresh and has nothing cached would look like "no data", so a
+        // rule such as play_count = 0 would match every torrent. For real runs, stop instead.
+        if (failOnMissingSource)
+        {
+            var missing = refresh.Results
+                .Where(r => !r.Success && !sourceCache.TryGetAny(r.InstanceId, out _))
+                .Select(r => $"{r.InstanceName} ({r.Error ?? "unknown error"})")
+                .ToList();
+            if (missing.Count > 0)
+            {
+                throw new InvalidOperationException("Run skipped: no data available from " + string.Join(", ", missing));
+            }
+        }
 
         var pathMappingRules = await db.PathMappingRules.AsNoTracking().Where(r => r.Enabled).ToListAsync(ct);
         var storagePaths = await db.StoragePaths.AsNoTracking().Where(s => s.Enabled).ToListAsync(ct);
@@ -192,13 +212,13 @@ public class RuleRunner(
         FieldResolutionContext resolution,
         string conditionTreeJson,
         bool useAdvancedSql,
-        string? advancedSqlWhere,
+        string? advancedSql,
         IReadOnlyList<int> targetInstanceIds,
         CancellationToken ct)
     {
-        if (useAdvancedSql && !string.IsNullOrWhiteSpace(advancedSqlWhere))
+        if (useAdvancedSql && !string.IsNullOrWhiteSpace(advancedSql))
         {
-            var validation = advancedSqlExecutor.Validate(snapshot, advancedSqlWhere, AdvancedSqlMode.WhereClause, resolution);
+            var validation = advancedSqlExecutor.Validate(snapshot, advancedSql, resolution);
             if (!validation.IsValid)
             {
                 throw new InvalidOperationException($"Advanced SQL is invalid: {validation.ErrorMessage}");

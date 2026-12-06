@@ -87,6 +87,18 @@ namespace TorrentRuler.Infrastructure.Persistence.Migrations
                     b.Property<string>("ExtraConfigJson")
                         .HasColumnType("TEXT");
 
+                    b.Property<int?>("LastTestLatencyMs")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("LastTestMessage")
+                        .HasColumnType("TEXT");
+
+                    b.Property<bool?>("LastTestSucceeded")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTimeOffset?>("LastTestedAt")
+                        .HasColumnType("TEXT");
+
                     b.Property<string>("Name")
                         .IsRequired()
                         .HasColumnType("TEXT");
@@ -153,7 +165,7 @@ namespace TorrentRuler.Infrastructure.Persistence.Migrations
                         .IsRequired()
                         .HasColumnType("TEXT");
 
-                    b.Property<string>("AdvancedSqlWhere")
+                    b.Property<string>("AdvancedSql")
                         .HasColumnType("TEXT");
 
                     b.Property<string>("ConditionTreeJson")

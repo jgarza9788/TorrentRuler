@@ -1,96 +1,179 @@
 @page
+@using TorrentRuler.Web
+@using TorrentRuler.Web.Pages.Rules
+@using TorrentRuler.Web.Pages.Shared
 @model TorrentRuler.Web.Pages.Rules.IndexModel
 @{
     ViewData["Title"] = "Rules";
+    var now = DateTimeOffset.UtcNow;
+
+    // A sortable column header: clicking the active column flips direction; another column starts ascending
+    // (or descending for "last run", where most recent first is the useful default).
+    string SortUrl(string key) => Url.Page("/Rules/Index", new
+    {
+        Sort = key,
+        Desc = Model.Sort == key || (Model.Sort is null && key == "priority") ? !Model.Desc : key == "lastRun",
+        Filter = Model.Filter
+    })!;
+    string? AriaSort(string key) => (Model.Sort ?? "priority") == key ? (Model.Desc ? "descending" : "ascending") : null;
+    string SortIcon(string key) => (Model.Sort ?? "priority") != key ? "ti-arrows-sort" : Model.Desc ? "ti-sort-descending" : "ti-sort-ascending";
 }
 
-<div class="qf-card">
-    <div class="qf-card-header">
+<div class="qf-card" x-data="{ selected: [] }">
+    <div class="qf-card-header flex-wrap gap-2">
         <h2>Rules</h2>
         <div class="d-flex align-items-center gap-2">
-            @if (Model.Rules.Count > 0)
+            @if (Model.TotalCount > 0)
             {
                 <input type="search" class="form-control form-control-sm qf-table-filter"
-                       data-table-filter placeholder="Filter&hellip;" aria-label="Filter rules" />
+                       data-table-filter placeholder="Filter&hellip;" aria-label="Filter rules by text" />
             }
-            <a asp-page="/Rules/Edit" class="btn btn-sm btn-primary qf-ico-btn text-nowrap"><span class="qf-icon qf-icon--add" aria-hidden="true"></span>Add rule</a>
+            <a asp-page="/Rules/Edit" class="btn btn-sm btn-primary qf-ico-btn text-nowrap" aria-label="Add rule"><i class="ti ti-plus" aria-hidden="true"></i><span class="d-none d-sm-inline">Add rule</span></a>
         </div>
     </div>
+
+    @if (Model.TotalCount > 0)
+    {
+        <div class="qf-rules-toolbar">
+            <nav class="qf-chips" aria-label="Show rules">
+                <a class="qf-chip @(Model.Filter is null ? "active" : null)" aria-current="@(Model.Filter is null ? "true" : null)"
+                   asp-page="/Rules/Index" asp-route-Sort="@Model.Sort" asp-route-Desc="@Model.Desc">All</a>
+                @foreach (var (key, label) in RuleListQuery.Filters)
+                {
+                    var on = Model.Filter == key;
+                    <a class="qf-chip @(on ? "active" : null)" aria-current="@(on ? "true" : null)"
+                       asp-page="/Rules/Index" asp-route-Filter="@(on ? null : key)" asp-route-Sort="@Model.Sort" asp-route-Desc="@Model.Desc">@label</a>
+                }
+            </nav>
+
+            <form id="bulkForm" method="post" asp-page-handler="Bulk" asp-route-Sort="@Model.Sort" asp-route-Desc="@Model.Desc" asp-route-Filter="@Model.Filter"
+                  class="qf-bulk-bar" x-show="selected.length > 0" x-cloak>
+                <span class="small"><strong x-text="selected.length"></strong> selected</span>
+                <button type="submit" name="op" value="enable" class="btn btn-sm btn-outline-secondary qf-ico-btn"><i class="ti ti-toggle-right" aria-hidden="true"></i>Enable</button>
+                <button type="submit" name="op" value="disable" class="btn btn-sm btn-outline-secondary qf-ico-btn"><i class="ti ti-toggle-left" aria-hidden="true"></i>Disable</button>
+                <button type="submit" name="op" value="run" class="btn btn-sm btn-outline-secondary qf-ico-btn"><i class="ti ti-player-play" aria-hidden="true"></i>Run</button>
+                <button type="submit" name="op" value="delete" class="btn btn-sm btn-outline-danger qf-ico-btn"
+                        :data-confirm="`Delete ${selected.length} selected rule(s)? This can't be undone.`" data-confirm-ok="Delete"><i class="ti ti-trash" aria-hidden="true"></i>Delete</button>
+            </form>
+        </div>
+    }
+
     <div class="qf-card-body p-0">
-        @if (Model.Rules.Count == 0)
+        @if (Model.TotalCount == 0)
+        {
+            <partial name="_EmptyState" model='new EmptyStateModel("checklist", "No rules yet",
+                "A rule is a schedule, a condition and one or more actions. Start from scratch, or import the examples from Settings.",
+                "Create your first rule", Url.Page("/Rules/Edit"))' />
+        }
+        else if (Model.Rows.Count == 0)
         {
             <div class="qf-empty">
-                <div class="qf-empty-icon qf-icon qf-icon--rules" aria-hidden="true"></div>
-                <p class="mb-2">No rules yet. A rule is a schedule, a condition, and one or more actions.</p>
-                <a asp-page="/Rules/Edit" class="btn btn-sm btn-primary qf-ico-btn"><span class="qf-icon qf-icon--add" aria-hidden="true"></span>Create your first rule</a>
+                <i class="ti ti-filter-off qf-empty-icon" aria-hidden="true"></i>
+                <div class="qf-empty-title">No rules match this filter</div>
+                <a asp-page="/Rules/Index" asp-route-Sort="@Model.Sort" asp-route-Desc="@Model.Desc" class="btn btn-sm btn-outline-secondary">Show all rules</a>
             </div>
         }
         else
         {
-            <div class="table-responsive">
-                <table class="table table-sm align-middle mb-0">
+            <div class="d-none d-md-block qf-table-wrap">
+                <table class="table table-sm align-middle mb-0 qf-rules-table">
                     <thead>
                     <tr>
-                        <th>Status</th>
-                        <th>Priority</th>
-                        <th>Name</th>
-                        <th>Schedule</th>
-                        <th>Last run</th>
-                        <th class="text-end">Actions</th>
+                        <th class="qf-col-check">
+                            <input type="checkbox" class="form-check-input" aria-label="Select all rules"
+                                   :checked="selected.length === @Model.Rows.Count"
+                                   @@change="selected = $event.target.checked ? [@string.Join(",", Model.Rows.Select(r => r.Rule.Id))] : []" />
+                        </th>
+                        <th class="qf-col-status">Status</th>
+                        <th class="qf-col-priority" aria-sort="@AriaSort("priority")"><a href="@SortUrl("priority")" class="qf-sort">Priority <i class="ti @SortIcon("priority")" aria-hidden="true"></i></a></th>
+                        <th class="qf-col-name" aria-sort="@AriaSort("name")"><a href="@SortUrl("name")" class="qf-sort">Name <i class="ti @SortIcon("name")" aria-hidden="true"></i></a></th>
+                        <th class="qf-col-schedule">Schedule</th>
+                        <th class="qf-col-nextrun" aria-sort="@AriaSort("nextRun")"><a href="@SortUrl("nextRun")" class="qf-sort">Next run <i class="ti @SortIcon("nextRun")" aria-hidden="true"></i></a></th>
+                        <th class="qf-col-lastrun" aria-sort="@AriaSort("lastRun")"><a href="@SortUrl("lastRun")" class="qf-sort">Last run <i class="ti @SortIcon("lastRun")" aria-hidden="true"></i></a></th>
+                        <th class="text-end qf-col-actions">Actions</th>
                     </tr>
                     </thead>
                     <tbody>
-                    @foreach (var rule in Model.Rules)
+                    @foreach (var row in Model.Rows)
                     {
-                        <tr>
-                            <td>
-                                <form method="post" asp-page-handler="ToggleEnabled" asp-route-id="@rule.Id">
-                                    <button type="submit" class="btn btn-sm p-0 border-0 bg-transparent">
-                                        @if (rule.Enabled)
-                                        {
-                                            <span class="qf-badge qf-badge-success"><span class="qf-badge-dot"></span>on</span>
-                                        }
-                                        else
-                                        {
-                                            <span class="qf-badge qf-badge-secondary"><span class="qf-badge-dot"></span>off</span>
-                                        }
-                                    </button>
-                                </form>
+                        var rule = row.Rule;
+                        <tr data-href="@Url.Page("/Rules/Edit", new { id = rule.Id })" class="@(rule.Enabled ? null : "qf-row-muted")">
+                            <td class="qf-col-check">
+                                <input type="checkbox" class="form-check-input" name="ids" value="@rule.Id" form="bulkForm"
+                                       aria-label="Select @rule.Name" x-model.number="selected" />
                             </td>
-                            <td class="text-secondary">@rule.Priority</td>
-                            <td>
-                                <div class="fw-medium">@rule.Name</div>
+                            <td class="qf-col-status"><partial name="_EnabledTag" model="row" /></td>
+                            <td class="qf-col-priority">
+                                <input type="number" name="priority" value="@rule.Priority" class="form-control form-control-sm qf-priority-input"
+                                       aria-label="Priority of @rule.Name (lower runs first)"
+                                       hx-post="?handler=SetPriority&id=@rule.Id" hx-trigger="change" hx-swap="none" />
+                            </td>
+                            <td class="qf-col-name" title="@(string.IsNullOrEmpty(rule.Description) ? rule.Name : $"{rule.Name}\n{rule.Description}")">
+                                <div class="qf-ellipsis">
+                                    @if (rule.DryRun)
+                                    {
+                                        <span class="qf-badge qf-badge-warning me-1" title="This rule previews its actions instead of applying them">dry run</span>
+                                    }
+                                    <a asp-page="/Rules/Edit" asp-route-id="@rule.Id" class="fw-medium qf-rule-link">@rule.Name</a>
+                                </div>
                                 @if (!string.IsNullOrEmpty(rule.Description))
                                 {
-                                    <div class="small text-secondary">@rule.Description</div>
+                                    <div class="small text-secondary qf-ellipsis">@rule.Description</div>
                                 }
-                                @if (rule.DryRun)
+                            </td>
+                            <td class="qf-col-schedule" title="@row.ScheduleText — @rule.CronExpression (@rule.TimeZoneId)">
+                                <span class="qf-ellipsis d-block">@row.ScheduleText</span>
+                            </td>
+                            <td class="qf-col-nextrun">
+                                @if (!rule.Enabled)
                                 {
-                                    <span class="qf-badge qf-badge-secondary">dry-run</span>
+                                    <span class="text-secondary">—</span>
+                                }
+                                else if (row.NextRun is { } next)
+                                {
+                                    <span title="@next.ToLocalTime().ToString("ddd MMM d, HH:mm")">@Format.Until(next, now)</span>
+                                }
+                                else
+                                {
+                                    <span class="text-danger">invalid schedule</span>
                                 }
                             </td>
-                            <td class="small">
-                                @TorrentRuler.Engine.Scheduling.CronDescriptionService.Describe(rule.CronExpression)
-                                <div class="qf-muted-mono">@rule.CronExpression (@rule.TimeZoneId)</div>
+                            <td class="qf-col-lastrun">
+                                <partial name="_LastRunCell" model="row" />
                             </td>
-                            <td class="text-secondary small">@(rule.LastRunAt is not null ? rule.LastRunAt.Value.LocalDateTime.ToString("g") : "never")</td>
-                            <td class="text-end">
-                                <form method="post" asp-page-handler="RunNow" asp-route-id="@rule.Id" class="d-inline">
-                                    <button type="submit" class="btn btn-sm btn-outline-success qf-ico-btn"><span class="qf-icon qf-icon--play" aria-hidden="true"></span>Run now</button>
-                                </form>
-                                <a asp-page="/Rules/Edit" asp-route-id="@rule.Id" class="btn btn-sm btn-outline-secondary qf-ico-btn"><span class="qf-icon qf-icon--edit" aria-hidden="true"></span>Edit</a>
-                                <form method="post" asp-page-handler="Duplicate" asp-route-id="@rule.Id" class="d-inline">
-                                    <button type="submit" class="btn btn-sm btn-outline-secondary qf-ico-btn"><span class="qf-icon qf-icon--copy" aria-hidden="true"></span>Duplicate</button>
-                                </form>
-                                <form method="post" asp-page-handler="Delete" asp-route-id="@rule.Id" class="d-inline"
-                                      onsubmit="return confirm('Delete rule &quot;@rule.Name&quot;?');">
-                                    <button type="submit" class="btn btn-sm btn-outline-danger qf-ico-btn"><span class="qf-icon qf-icon--delete" aria-hidden="true"></span>Delete</button>
-                                </form>
+                            <td class="text-end qf-col-actions">
+                                <partial name="_RuleActions" model="row" />
                             </td>
                         </tr>
                     }
                     </tbody>
                 </table>
+            </div>
+
+            <div class="d-md-none qf-row-card-list">
+            @foreach (var row in Model.Rows)
+            {
+                var rule = row.Rule;
+                <div class="qf-row-card @(rule.Enabled ? null : "qf-row-muted")">
+                    <div class="qf-row-card-top">
+                        <input type="checkbox" class="form-check-input" name="ids" value="@rule.Id" form="bulkForm"
+                               aria-label="Select @rule.Name" x-model.number="selected" />
+                        <a asp-page="/Rules/Edit" asp-route-id="@rule.Id" class="qf-row-card-title flex-grow-1">@rule.Name</a>
+                    </div>
+                    <div class="d-flex flex-wrap gap-1">
+                        <partial name="_EnabledTag" model="row" />
+                        @if (rule.DryRun) { <span class="qf-badge qf-badge-warning">dry run</span> }
+                    </div>
+                    <dl class="qf-row-card-meta">
+                        <dt>Priority</dt><dd>@rule.Priority</dd>
+                        <dt>Schedule</dt><dd title="@rule.CronExpression (@rule.TimeZoneId)">@row.ScheduleText</dd>
+                        <dt>Next run</dt>
+                        <dd>@(rule.Enabled ? row.NextRun is { } next ? Format.Until(next, now) : "invalid schedule" : "—")</dd>
+                        <dt>Last run</dt><dd><partial name="_LastRunCell" model="row" /></dd>
+                    </dl>
+                    <div class="mt-2"><partial name="_RuleActions" model="row" /></div>
+                </div>
+            }
             </div>
         }
     </div>
