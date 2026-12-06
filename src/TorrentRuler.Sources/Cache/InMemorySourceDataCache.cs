@@ -39,6 +39,18 @@ public class InMemorySourceDataCache : ISourceDataCache
         return false;
     }
 
+    public bool TryGetAny(int instanceId, TimeSpan maxAge, out SourceFetchResult? result)
+    {
+        if (_entries.TryGetValue(instanceId, out var entry) && DateTimeOffset.UtcNow - entry.FetchedAt <= maxAge)
+        {
+            result = entry.Result;
+            return true;
+        }
+
+        result = null;
+        return false;
+    }
+
     public void Set(int instanceId, SourceFetchResult result) =>
         _entries[instanceId] = new CacheEntry(result, DateTimeOffset.UtcNow);
 
