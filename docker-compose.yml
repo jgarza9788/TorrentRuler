@@ -1,4 +1,4 @@
-# 192.168.1.106:8087 -> torrentruler:8080
+# host port 8087 -> container port 8080
 #
 # Only TORRENTRULER_DATA_DIR and TORRENTRULER_LOCATION are real -- see README.md for what
 # every setting actually does. Everything else (parallelism, dry-run, kill switch,
@@ -8,7 +8,7 @@
 services:
   torrentruler:
     build:
-      context: /home/tbp/projects/torrentruler/
+      context: .
       dockerfile: Dockerfile
       # Cosmetic only (Settings > Info card). The Dockerfile auto-derives these from .git
       # during the build, so a plain `docker compose build` already picks them up -- these

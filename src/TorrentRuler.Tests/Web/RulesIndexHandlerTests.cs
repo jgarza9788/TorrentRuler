@@ -35,7 +35,7 @@ public class RulesIndexHandlerTests : IDisposable
     }
 
     // A fresh model per request, sharing TempData the way the cookie provider would across requests.
-    private IndexModel Page() => new(_db, _runner)
+    private IndexModel Page() => new(_db, _runner, new TorrentRuler.Engine.Scheduling.RuleRunGate())
     {
         TempData = _tempData,
         PageContext = new Microsoft.AspNetCore.Mvc.RazorPages.PageContext { HttpContext = new DefaultHttpContext() }

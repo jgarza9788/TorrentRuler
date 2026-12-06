@@ -10,7 +10,7 @@ using TorrentRuler.Infrastructure.Persistence;
 
 namespace TorrentRuler.Web.Pages.Rules;
 
-public class IndexModel(AppDbContext db, IRuleRunner ruleRunner) : PageModel
+public class IndexModel(AppDbContext db, IRuleRunner ruleRunner, RuleRunGate runGate) : PageModel
 {
     /// <summary>TempData key holding the most recently deleted rule (JSON), for Undo.</summary>
     public const string UndoKey = "qf.undo.rule";
@@ -216,7 +216,21 @@ public class IndexModel(AppDbContext db, IRuleRunner ruleRunner) : PageModel
 
     public async Task<IActionResult> OnPostRunNowAsync(int id, CancellationToken ct)
     {
-        await ruleRunner.RunAsync(id, ct);
+        if (!runGate.TryEnter(id))
+        {
+            Toasts.Add(TempData, ToastKind.Info, "That rule is already running.");
+            return RedirectToPage();
+        }
+
+        try
+        {
+            await ruleRunner.RunAsync(id, ct);
+        }
+        finally
+        {
+            runGate.Exit(id);
+        }
+
         var run = await db.RunRecords.AsNoTracking().Where(r => r.RuleId == id).OrderByDescending(r => r.Id).FirstOrDefaultAsync(ct);
         var name = await db.Rules.AsNoTracking().Where(r => r.Id == id).Select(r => r.Name).SingleOrDefaultAsync(ct) ?? "Rule";
         if (run is null)

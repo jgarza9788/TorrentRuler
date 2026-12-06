@@ -80,7 +80,7 @@ public class RuleRunner(
 
     private async Task RunCoreAsync(Rule rule, AppSettings settings, RunRecord run, CancellationToken ct)
     {
-        var (instances, resolution, snapshot, _) = await BuildSnapshotAsync(ct);
+        var (instances, resolution, snapshot, _) = await BuildSnapshotAsync(ct, failOnMissingSource: true);
         using (snapshot)
         {
             var targetInstanceIds = JsonSerializer.Deserialize<List<int>>(rule.TargetInstanceIdsJson) ?? [];
@@ -157,12 +157,26 @@ public class RuleRunner(
     public async Task<SnapshotDatabase> BuildSandboxSnapshotAsync(CancellationToken ct = default) =>
         (await BuildSnapshotAsync(ct)).Snapshot;
 
-    private async Task<(List<Instance> Instances, FieldResolutionContext Resolution, SnapshotDatabase Snapshot, int TorrentCount)> BuildSnapshotAsync(CancellationToken ct)
+    private async Task<(List<Instance> Instances, FieldResolutionContext Resolution, SnapshotDatabase Snapshot, int TorrentCount)> BuildSnapshotAsync(CancellationToken ct, bool failOnMissingSource = false)
     {
         var instances = await db.Instances.Where(i => i.Enabled).ToListAsync(ct);
         var connections = instances.Select(ToConnectionInfo).ToList();
 
-        await refreshCoordinator.RefreshAsync(connections, forceRefresh: false, ct);
+        var refresh = await refreshCoordinator.RefreshAsync(connections, forceRefresh: false, ct);
+
+        // A source that failed to refresh and has nothing cached would look like "no data", so a
+        // rule such as play_count = 0 would match every torrent. For real runs, stop instead.
+        if (failOnMissingSource)
+        {
+            var missing = refresh.Results
+                .Where(r => !r.Success && !sourceCache.TryGetAny(r.InstanceId, out _))
+                .Select(r => $"{r.InstanceName} ({r.Error ?? "unknown error"})")
+                .ToList();
+            if (missing.Count > 0)
+            {
+                throw new InvalidOperationException("Run skipped: no data available from " + string.Join(", ", missing));
+            }
+        }
 
         var pathMappingRules = await db.PathMappingRules.AsNoTracking().Where(r => r.Enabled).ToListAsync(ct);
         var storagePaths = await db.StoragePaths.AsNoTracking().Where(s => s.Enabled).ToListAsync(ct);

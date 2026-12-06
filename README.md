@@ -16,7 +16,7 @@ cd torrentruler
 docker compose up -d
 ```
 
-Open `http://<host>:8080`. The first visit takes you through a setup wizard to create
+Open `http://<host>:8087` (compose maps host 8087 to container 8080). The first visit takes you through a setup wizard to create
 the admin account. From there:
 
 1. **Instances** — add your qBittorrent instance (required) and, optionally, Plex,
@@ -716,9 +716,7 @@ dotnet ef migrations add <Name> \
 
 ## Screenshots
 
-_TODO: add screenshots of the Dashboard, Rules editor (visual builder + field
-reference panel), and Run history once the app has been run against a real qBittorrent
-instance._
+Screenshots of each page (desktop and 375px mobile) are in [`docs/screenshots/`](docs/screenshots/after).
 
 ## What's next
 

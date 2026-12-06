@@ -85,7 +85,7 @@ public static class SourceTypeGuide
                 BaseUrl = "Your Jellystat address.",
                 Username = "Not used by Jellystat.",
                 Password = "Not used by Jellystat.",
-                ApiKey = "Your Jellystat API key, sent as the X-Api-Key header.",
+                ApiKey = "Your Jellystat API key, sent as the x-api-token header.",
                 ExtraConfig = BestEffortExtraConfig,
                 ExtraConfigPlaceholder = """{"historyPath": "/api/getHistory"}"""
             },
