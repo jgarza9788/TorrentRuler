@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-FROM mcr.microsoft.com/dotnet/sdk:9.0 AS build
+FROM mcr.microsoft.com/dotnet/sdk:11.0 AS build
 
 # Publishing against a concrete RID is what keeps `runtimes/` out of the output.
 # A RID-agnostic publish ships the e_sqlite3 native binary for all 21 platforms
