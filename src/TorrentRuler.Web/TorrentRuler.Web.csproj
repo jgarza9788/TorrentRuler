@@ -29,9 +29,6 @@
          resource assemblies across 30 locale directories (~7.4 MB) holding
          nothing but localised framework exception messages. -->
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
-    <!-- Precompile to native code at publish (only when a RID is given, as in the Dockerfile)
-         to cut cold-start JIT time. -->
-    <PublishReadyToRun Condition="'$(RuntimeIdentifier)' != ''">true</PublishReadyToRun>
   </PropertyGroup>
 
 </Project>

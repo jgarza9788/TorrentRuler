@@ -19,13 +19,13 @@ COPY src/TorrentRuler.Engine/TorrentRuler.Engine.csproj src/TorrentRuler.Engine/
 COPY src/TorrentRuler.Infrastructure/TorrentRuler.Infrastructure.csproj src/TorrentRuler.Infrastructure/
 COPY src/TorrentRuler.Web/TorrentRuler.Web.csproj src/TorrentRuler.Web/
 COPY src/TorrentRuler.Tests/TorrentRuler.Tests.csproj src/TorrentRuler.Tests/
-RUN dotnet restore src/TorrentRuler.Web/TorrentRuler.Web.csproj -r $RID
+RUN dotnet restore src/TorrentRuler.Web/TorrentRuler.Web.csproj -r $RID -p:PublishReadyToRun=true
 
 COPY src/ src/
 # --self-contained false keeps this framework-dependent: the shared runtime still
 # comes from the base image below, and the RID is here only to prune native assets.
 RUN dotnet publish src/TorrentRuler.Web/TorrentRuler.Web.csproj \
-        -c Release -r $RID --self-contained false \
+        -c Release -r $RID --self-contained false -p:PublishReadyToRun=true \
         -o /app --no-restore
 
 # Derive the Settings > Info card's commit/branch straight from the build context's .git dir,
