@@ -22,7 +22,9 @@ LOG_DIR="${TORRENTRULER_LOG_DIR:-/log}"
 mkdir -p "$DATA_DIR" "$LOG_DIR"
 
 if [ "$(id -u)" = "0" ]; then
-    chown -R app:app "$DATA_DIR" "$LOG_DIR"
+    # Only touch entries not already owned by app: a blanket chown -R rewrites every
+    # inode on each start, which is slow on NAS/NFS/bind mounts.
+    find "$DATA_DIR" "$LOG_DIR" \( -not -user app -o -not -group app \) -exec chown app:app {} +
     exec su-exec app "$@"
 fi
 

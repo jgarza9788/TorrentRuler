@@ -23,11 +23,22 @@ public class SandboxModelTests
     {
         var page = Page();
 
-        await page.OnGetAsync(null, default);
+        await page.OnPostAsync(default);
 
         var qbt = page.Tables.Single(t => t.Name == "qbittorrent");
         Assert.Contains(new IndexModel.ColumnInfo("size_bytes", "INTEGER"), qbt.Columns);
         Assert.Contains(new IndexModel.ColumnInfo("name", "TEXT"), qbt.Columns);
+    }
+
+    [Fact]
+    public async Task Get_DefersTablesWithoutBuildingASnapshot()
+    {
+        var page = Page();
+
+        await page.OnGetAsync(null, default);
+
+        Assert.True(page.TablesDeferred);
+        Assert.Empty(page.Tables);
     }
 
     [Fact]

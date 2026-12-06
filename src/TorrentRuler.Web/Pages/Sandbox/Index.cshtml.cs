@@ -25,6 +25,7 @@ public class IndexModel(IRuleRunner ruleRunner) : PageModel
     public string? Error { get; private set; }
     public long ElapsedMs { get; private set; }
     public bool Ran { get; private set; }
+    public bool TablesDeferred { get; private set; }
 
     public record ColumnInfo(string Name, string Type);
     public record TableInfo(string Name, int RowCount, List<ColumnInfo> Columns);
@@ -36,7 +37,9 @@ public class IndexModel(IRuleRunner ruleRunner) : PageModel
         {
             Sql = sql;
         }
-        await RunAsync(execute: false, ct);
+        // Building the snapshot refreshes every source over the network, so a plain page
+        // load must not do it; the tables list fills in when a query is run.
+        TablesDeferred = true;
     }
 
     public async Task OnPostAsync(CancellationToken ct) => await RunAsync(execute: true, ct);

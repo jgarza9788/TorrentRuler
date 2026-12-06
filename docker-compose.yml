@@ -46,7 +46,8 @@ services:
     restart: unless-stopped
     healthcheck:
       # wget, not curl: the Alpine image has busybox wget and no curl.
-      test: ["CMD", "wget", "-qO-", "http://localhost:8080/healthz"]
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
       interval: 30s
       timeout: 5s
       retries: 5
+      start_period: 30s
