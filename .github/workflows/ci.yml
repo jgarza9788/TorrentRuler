@@ -8,8 +8,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-go@v5
         with:
-          dotnet-version: 9.0.x
-      - run: dotnet build -c Release
-      - run: dotnet test -c Release --no-build --filter "Category!=Live"
+          go-version-file: go.mod
+      - run: go vet ./...
+      - run: go test ./...

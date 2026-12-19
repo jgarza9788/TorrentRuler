@@ -79,7 +79,7 @@ type you pick, so it tells you which fields that particular source actually uses
 | `Jellystat` | Playback events | API key | `x-api-token` header |
 | `Jellyglance` | Playback events | API key | `X-Api-Key` header |
 
-Credentials are encrypted at rest with ASP.NET Core Data Protection (the key ring lives
+Credentials are encrypted at rest with a Data Protection key ring (it lives
 beside the database in `TORRENTRULER_DATA_DIR`), are decrypted only in memory when an
 adapter makes a request, and are never included in a config export. Leaving the
 password or API key blank when editing an existing instance keeps the stored one.
@@ -601,22 +601,34 @@ Tools → Log) is the authoritative source for a rejected login.
 
 ## Architecture
 
-- **TorrentRuler.Core** — domain models, the condition-tree and action types, and the
-  interfaces adapters/executors implement.
-- **TorrentRuler.Sources** — one adapter per data source (qBittorrent, Plex, Jellyfin,
-  Tautulli, Jellystat, Jellyglance) plus the storage-usage service, the
-  shared per-instance TTL cache, and the per-host concurrency limiter.
-- **TorrentRuler.Snapshot** — the in-memory SQLite database rebuilt each rule run (see
+TorrentRuler is a single static Go binary (`cmd/torrentruler`) with the web assets
+embedded. The packages under `internal/`:
+
+- **domain** — domain models, the condition-tree and action types, and their JSON forms.
+- **sources** — one adapter per data source (qBittorrent, Plex, Jellyfin, Tautulli,
+  Jellystat, Jellyglance) plus the storage-usage service, the shared per-instance TTL
+  cache, the per-host concurrency limiter, and the refresh coordinator.
+- **snapshot** — the in-memory SQLite database rebuilt each rule run (see
   [The snapshot schema](#the-snapshot-schema)), the path normalizer, and the SQLite
   UDFs.
-- **TorrentRuler.Engine** — the condition-tree → parameterized-SQL compiler, the advanced
-  SQL validator/executor, the action executor, cron scheduling, and RuleRunner (the
+- **engine** — the condition-tree → parameterized-SQL compiler, the advanced SQL
+  validator/executor, the action executor, cron scheduling, and the rule runner (the
   glue that ties a rule's run together end to end).
-- **TorrentRuler.Infrastructure** — EF Core persistence (config, instances, rules, run
-  history), auth, config/rule import-export.
-- **TorrentRuler.Web** — ASP.NET Core Razor Pages + HTMX + Alpine.js UI.
-- **TorrentRuler.Tests** — xUnit: the SQL compiler, snapshot schema, cron handling, action
-  idempotency, the example rule library, and a 10,000-torrent/50-rule benchmark.
+- **store** — SQLite persistence (config, instances, rules, run history) and its schema
+  migrations.
+- **auth**, **dataprotect** — the admin account, password hashing, and the key ring that
+  encrypts credentials and cookies.
+- **configport** — config/rule import-export.
+- **web** — the server-rendered HTML + HTMX + Alpine.js UI; static files are in
+  `internal/web/wwwroot`.
+- **cron**, **crondesc**, **netregex**, **jsonx**, **yamlx**, **logx**, **dotnet**,
+  **dtparse**, **tzinfo** — the supporting libraries: cron parsing and description, the
+  regex engine, JSON/YAML, logging, and formatting/parsing that keeps the data and
+  output compatible with earlier releases.
+
+Tests sit beside the code (`*_test.go`): the SQL compiler, snapshot schema, cron
+handling, action idempotency, the example rule library, the web handlers, and a
+10,000-torrent/50-rule benchmark.
 
 ### The snapshot schema
 
@@ -652,13 +664,13 @@ path mappings applied, and is what every cross-source correlation joins on.
   moments ago for another rule is a cache hit, not a re-fetch), rebuilds its own
   snapshot, and evaluates against it. All actions within *that* run see a consistent
   view.
-- **Credentials are encrypted at rest** (ASP.NET Core Data Protection) and never
+- **Credentials are encrypted at rest** (a Data Protection key ring) and never
   appear in a config export.
 - **EXISTS correlation uses plain path_key equality**, not the `path_matches` UDF —
   both sides are normalized identically at ingest, and a UDF-based join forces SQLite
-  into a row-by-row managed callback instead of an index seek. This one line is the
+  into a row-by-row Go callback instead of an index seek. This one line is the
   difference between the benchmark passing in under a second and taking 34.
-- **`REGEXP` is a managed callback too.** Compiled patterns are cached per pattern
+- **`REGEXP` is a Go callback too.** Compiled patterns are cached per pattern
   string, so the cost is the match itself, not recompilation — but SQLite still runs it
   once per candidate row and cannot use an index for it. Reach for `contains` / `LIKE`
   or `=` when they say what you mean, and keep regex patterns anchored; a 1-second
@@ -679,40 +691,42 @@ path mappings applied, and is what every cross-source correlation joins on.
 
 ## Development
 
+Requires Go 1.26 or later.
+
 ```bash
-dotnet build TorrentRuler.sln
-dotnet test src/TorrentRuler.Tests/TorrentRuler.Tests.csproj
+go build ./cmd/torrentruler
+go test ./...
 ```
+
+Run it locally with, for example,
+`ASPNETCORE_URLS=http://localhost:5199 TORRENTRULER_DATA_DIR=./data go run ./cmd/torrentruler`.
+Tests that talk to real services are skipped unless `<SOURCE>_LIVE_URL` is set (see
+`internal/sources/live_test.go`).
 
 ### Adding a source type
 
 The per-type schema and the field catalog are both generated from the `SourceType`
 enum, so a new media/history source is a small, well-defined change:
 
-1. Add the value to `SourceType` (`src/TorrentRuler.Core/Domain/Enums.cs`). That alone
-   creates its snapshot table, its catalog entry, and its option in the instance
-   editor's source dropdown.
-2. Add an adapter in `src/TorrentRuler.Sources/Adapters/`. A REST watch-history source can
-   usually derive from `RestHistoryAdapterBase` and supply three defaults — see
-   `JellyglanceAdapter.cs`, which is ~35 lines.
-3. Register it in `ServiceCollectionExtensions.cs` and give it a TTL in
-   `SourceCacheOptions.cs`.
+1. Add the value to `SourceType`, `SourceTypeNames` and `AllSourceTypes`
+   (`internal/domain/domain.go`). That alone creates its snapshot table, its catalog
+   entry, and its option in the instance editor's source dropdown.
+2. Add an adapter in `internal/sources/`. A REST watch-history source can usually embed
+   `restHistoryBase` and supply three defaults — see `JellyglanceAdapter` in
+   `resthistory.go`, which is ~35 lines.
+3. Register it in `NewAdapters` (`coordinator.go`), give it a TTL in `CacheTTL`, and add
+   its instance-form help text to `sourceTypeGuide` (`internal/web/page_instance_edit.go`).
 4. Have it stamp `SourceType` on the records it emits — that is what routes each row to
    its own table.
 
-`SourceFieldCatalogTests` will then check the new type's fields actually compile and
-execute against the real schema, and that it only exposes fields its adapter can populate
-(set `SourceNaming.ProvidesMedia` / `ProvidesWatchHistory` for the new type).
+The catalog tests in `internal/engine/catalog_test.go` will then check the new type's
+fields actually compile and execute against the real schema, and that it only exposes
+fields its adapter can populate (set `ProvidesMedia` / `ProvidesWatchHistory` in
+`internal/domain/domain.go` for the new type).
 
-EF Core migrations live in `src/TorrentRuler.Infrastructure/Persistence/Migrations`; add
-a new one with:
-
-```bash
-dotnet ef migrations add <Name> \
-  --project src/TorrentRuler.Infrastructure/TorrentRuler.Infrastructure.csproj \
-  --startup-project src/TorrentRuler.Web/TorrentRuler.Web.csproj \
-  --output-dir Persistence/Migrations
-```
+Database migrations are the `migrations` list in `internal/store/migrate.go`: append a
+new entry with a unique, later-sorting ID and its SQL statements. Applied IDs are
+recorded in `__EFMigrationsHistory`, so existing databases upgrade in place.
 
 ## Screenshots
 
@@ -727,5 +741,3 @@ Screenshots of each page (desktop and 375px mobile) are in [`docs/screenshots/`]
   given rule's condition actually references, rather than refreshing every enabled
   instance on every run.
 - Confirm the Jellystat/Jellyglance default endpoint shapes against real deployments.
-- A live Docker build/run verification (this environment has no Docker CLI available,
-  so the Dockerfile has been reviewed but not build-tested).

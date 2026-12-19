@@ -1,10 +1,10 @@
 # Web font tooling
 
 Generates the subsetted icon + monospace font shipped at
-`src/TorrentRuler.Web/wwwroot/fonts/`.
+`internal/web/wwwroot/fonts/`.
 
 Everything in this directory is **build-time only**. The `Dockerfile` copies
-just `src/`, so nothing here reaches the runtime image, and none of it is
+just `cmd/` and `internal/`, so nothing here reaches the runtime image, and none of it is
 served over HTTP.
 
 ## What ships

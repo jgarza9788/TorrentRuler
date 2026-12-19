@@ -10,7 +10,8 @@ npx playwright install chromium
 
 # 1. Run the app against an EMPTY temp data dir -- never a real install.
 $env:TORRENTRULER_DATA_DIR = "$env:TEMP\tr-shots"; Remove-Item -Recurse -Force $env:TORRENTRULER_DATA_DIR -ErrorAction SilentlyContinue
-dotnet run --project ../../src/TorrentRuler.Web --urls http://localhost:5199
+$env:ASPNETCORE_URLS = "http://localhost:5199"
+go run ../../cmd/torrentruler
 
 # 2. In another shell: first-run setup, example rules, fake instances, two runs, dark theme.
 node seed.mjs --instances --runs

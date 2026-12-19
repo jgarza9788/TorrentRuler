@@ -1,5 +1,3 @@
-**/bin/
-**/obj/
 **/data/
 **/log/
 .vs/
@@ -10,7 +8,7 @@
 # derive the Settings > Info card's commit/branch. It's copied into a build-stage layer only
 # and discarded before the final image, so it never ends up in what actually ships.
 
-# Never copied by the Dockerfile (it takes only the sln, the csproj files, src/
+# Never copied by the Dockerfile (it takes only go.mod/go.sum, cmd/, internal/
 # and the entrypoint) -- listed so they aren't uploaded as build context either.
 docs/
 examples/
